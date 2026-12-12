@@ -286,7 +286,7 @@
  
 --- a/chrome/browser/ui/cocoa/history_overlay_controller.mm
 +++ b/chrome/browser/ui/cocoa/history_overlay_controller.mm
-@@ -6,98 +6,226 @@
+@@ -6,98 +6,241 @@
  
  #import <QuartzCore/QuartzCore.h>
  
@@ -348,15 +348,17 @@
 +
 +// Finger travel: a row per this much of the trackpad's height, and sideways,
 +// this many points per trackpad width, rubber-banded.
-+constexpr CGFloat kRowTravel = 0.05;
++constexpr CGFloat kRowTravel = 0.06;
 +constexpr CGFloat kSideTravel = 320;
-+constexpr CGFloat kSideGive = 28;
-+// Pulling back this far toward the edge cancels.
++constexpr CGFloat kSideGive = 16;
++// Pulling back this far toward the edge folds the menu back into the button
++// and cancels.
 +constexpr CGFloat kCancelTravel = 36;
-+// Between rows, the list gives with the fingers and the highlight a little
-+// less: a touch of parallax.
-+constexpr CGFloat kListGive = 0.35;
-+constexpr CGFloat kHighlightGive = 0.1;
++// How hard each row holds the list: it barely moves near a row, then snaps
++// through the middle to the next. 1 would follow the fingers evenly.
++constexpr CGFloat kDetent = 3;
++// Past either end, the most the list gives, in rows.
++constexpr CGFloat kEndGive = 0.15;
  
 -// The radius of the circle drawn in the shield.
 -const CGFloat kShieldRadius = 70;
@@ -384,6 +386,20 @@
 +  return std::copysign(give, x);
 +}
 +
++// The list's position for the fingers at `rows`, continuous: held near each
++// row, snapping through the middle, giving a little past either end.
++CGFloat Detent(CGFloat rows, CGFloat last) {
++  if (rows <= 0) {
++    return RubberBand(rows * 0.5, kEndGive);
++  }
++  if (rows >= last) {
++    return last + RubberBand((rows - last) * 0.5, kEndGive);
++  }
++  CGFloat row = std::round(rows);
++  CGFloat x = rows - row;
++  return row + std::copysign(0.5 * std::pow(std::abs(2 * x), kDetent), x);
++}
++
 +// A damped spring toward `target`, stepped once a frame.
 +struct Spring {
 +  CGFloat value = 0;
@@ -396,9 +412,7 @@
 +    value = target = v;
 +    velocity = 0;
 +  }
- 
--// The height of the shield.
--const CGFloat kShieldHeight = 140;
++
 +  // Whether it is still moving.
 +  bool Step(CGFloat dt) {
 +    if (value == target && velocity == 0) {
@@ -420,34 +434,36 @@
 +  }
 +};
  
--// Additional height that is added to kShieldHeight when the gesture is
--// considered complete.
--const CGFloat kShieldHeightCompletionAdjust = 10;
+-// The height of the shield.
+-const CGFloat kShieldHeight = 140;
 +void Tick(NSHapticFeedbackPattern pattern) {
 +  [NSHapticFeedbackManager.defaultPerformer
 +      performFeedbackPattern:pattern
 +             performanceTime:NSHapticFeedbackPerformanceTimeNow];
 +}
  
--// HistoryOverlayView //////////////////////////////////////////////////////////
+-// Additional height that is added to kShieldHeight when the gesture is
+-// considered complete.
+-const CGFloat kShieldHeightCompletionAdjust = 10;
 +}  // namespace
+ 
+-// HistoryOverlayView //////////////////////////////////////////////////////////
++@implementation HistoryOverlayEntry
++@synthesize title = _title;
++@synthesize icon = _icon;
++@end
  
 -// The content view that draws the semicircle and the arrow.
 -@interface HistoryOverlayView : NSView
 -@property(nonatomic) CGFloat shieldAlpha;
 -- (instancetype)initWithMode:(HistoryOverlayMode)mode image:(NSImage*)image;
-+@implementation HistoryOverlayEntry
-+@synthesize title = _title;
-+@synthesize icon = _icon;
++// Top-down, like the page.
++@interface HistoryOverlayFlippedView : NSView
  @end
  
 -@implementation HistoryOverlayView {
 -  HistoryOverlayMode _mode;
 -  CAShapeLayer* __strong _shapeLayer;
-+// Top-down, like the page.
-+@interface HistoryOverlayFlippedView : NSView
-+@end
-+
 +@implementation HistoryOverlayFlippedView
 +- (BOOL)isFlipped {
 +  return YES;
@@ -554,7 +570,6 @@
 +  NSSize _panelSize;
 +  BOOL _menu;
 +  NSPoint _travel;
-+  CGFloat _give;
 +  NSInteger _selection;
 +  BOOL _cancelled;
 +
@@ -576,7 +591,7 @@
  }
  
  - (instancetype)initForMode:(HistoryOverlayMode)mode {
-@@ -105,74 +233,436 @@
+@@ -105,74 +248,453 @@
      _mode = mode;
      DCHECK(mode == kHistoryOverlayModeBack ||
             mode == kHistoryOverlayModeForward);
@@ -589,6 +604,7 @@
 +    _row.zeta = 0.8;
 +    _cancel.omega = 30;
 +    _exit.omega = 26;
++    _row.Snap(0);
    }
    return self;
  }
@@ -641,10 +657,15 @@
 +    blur.layer.masksToBounds = YES;
 +    [blur addSubview:_content];
 +    _glass = blur;
-+  }
+   }
 +  _glass.alphaValue = 0;
 +  [view addSubview:_glass];
-+
+ 
+-  const gfx::Image& image =
+-      ui::ResourceBundle::GetSharedInstance().GetNativeImageNamed(resourceId);
+-  _contentView = [[HistoryOverlayView alloc] initWithMode:_mode
+-                                                    image:image.ToNSImage()];
+-  self.view = _contentView;
 +  // Pointing back for back, forward for forward, a touch off centre so it
 +  // reads as centred.
 +  CGFloat direction = _mode == kHistoryOverlayModeBack ? 1 : -1;
@@ -675,15 +696,10 @@
 +    static_cast<NSGlassEffectView*>(_glass).cornerRadius = radius;
 +  } else {
 +    _glass.layer.cornerRadius = radius;
-   }
++  }
 +  _content.layer.cornerRadius = radius;
 +}
- 
--  const gfx::Image& image =
--      ui::ResourceBundle::GetSharedInstance().GetNativeImageNamed(resourceId);
--  _contentView = [[HistoryOverlayView alloc] initWithMode:_mode
--                                                    image:image.ToNSImage()];
--  self.view = _contentView;
++
 +// The page's foreground colour, in its appearance.
 +- (CGColorRef)labelColor {
 +  if (!_label) {
@@ -764,8 +780,19 @@
 +  // The button: armed, larger and further in. Let go armed, it swells into
 +  // the navigation; otherwise it slides back out the way it came.
 +  CGFloat scale = 1 + (kArmedScale - 1) * arm;
-+  CGFloat inset = _trackInset + (kArmedInset - kThresholdInset) * arm;
-+  if (_dismissing && !_menu) {
++  // In the menu, the button follows the fingers sideways, so pulling back
++  // draws it back toward the edge.
++  CGFloat track = _trackInset;
++  if (_menu) {
++    CGFloat pull = _travel.x * kSideTravel;
++    track = kThresholdInset + (pull > 0 ? RubberBand(pull, kSideGive) : pull);
++    // Folded back, it stays out, giving a little toward the edge.
++    if (track < kOutInset) {
++      track = kOutInset - RubberBand(kOutInset - track, 8);
++    }
++  }
++  CGFloat inset = track + (kArmedInset - kThresholdInset) * arm;
++  if (_dismissing) {
 +    if (_armedAtDismiss) {
 +      scale *= 1 + 0.12 * exit;
 +    } else {
@@ -782,21 +809,16 @@
 +  CGFloat highlightY = 0;
 +  if (_entries.count) {
 +    CGFloat side = RubberBand(_travel.x * kSideTravel, kSideGive);
-+    if (_dismissing && _cancelled) {
-+      side -= kSideGive * exit;
-+    }
 +    CGFloat x = back ? NSMinX(bounds) + kPanelInset
 +                     : NSMaxX(bounds) - kPanelInset - _panelSize.width;
 +    x += inward * side;
 +    CGFloat count = _entries.count;
 +    CGFloat rowCentre =
 +        kPanelPadding + (count - 1 - _row.value) * kRowHeight + kRowHeight / 2;
-+    // Fingers up: the list comes down.
-+    CGFloat y = midY - rowCentre + _give * kRowHeight * kListGive;
++    // The list slides under the highlight, which stays where the button was.
++    CGFloat y = midY - rowCentre;
 +    panel = NSMakeRect(x, y, _panelSize.width, _panelSize.height);
-+    // ...while the highlight stays nearly where it is, in the panel's terms.
-+    highlightY = midY - kRowHeight / 2 - _give * kRowHeight * kHighlightGive -
-+                 NSMinY(panel);
++    highlightY = midY - kRowHeight / 2 - NSMinY(panel);
 +  }
 +
 +  NSRect glass = LerpRect(circle, panel, morph);
@@ -806,7 +828,9 @@
 +
 +  // Faint as it emerges, then fully there; gone as it leaves.
 +  CGFloat shown = _menu ? 1 : std::min(static_cast<CGFloat>(1), _progress * 8);
-+  _glass.alphaValue = shown * (1 - exit);
++  // Out of the menu, it folds back into the button before it goes.
++  CGFloat gone = _menu ? Clamp01((exit - 0.5) / 0.5) : exit;
++  _glass.alphaValue = shown * (1 - gone);
 +
 +  // The chevron: centred in the button, brighter and bolder armed, giving
 +  // way to the menu.
@@ -904,7 +928,7 @@
 +- (void)showMenuWithEntries:(NSArray<HistoryOverlayEntry*>*)entries {
 +  if (_menu || _dismissing || !entries.count || !self.view.superview) {
 +    return;
-+  }
+   }
 +  _entries = [entries copy];
 +  _menu = YES;
 +  _selection = 0;
@@ -966,7 +990,7 @@
 +                   _panelSize.width - titleX - kTitleRight - kPanelPadding,
 +                   height);
 +    [_menuView addSubview:title];
-   }
++  }
 +  [_content addSubview:_menuView];
  
 -  self.view.frame = frame;
@@ -979,39 +1003,42 @@
 +  }
 +  [self startClock];
 +  [self layout];
- }
- 
++}
++
 +- (void)setMenuTravel:(NSPoint)travel {
 +  if (!_menu || _dismissing) {
 +    return;
 +  }
 +  _travel = travel;
 +  NSInteger last = static_cast<NSInteger>(_entries.count) - 1;
-+  CGFloat rows = travel.y / kRowTravel;
++  // Fingers down, the list comes down with them, bringing older pages under
++  // the highlight.
++  CGFloat rows = -travel.y / kRowTravel;
 +  NSInteger selection =
 +      std::clamp(static_cast<NSInteger>(std::lround(rows)),
 +                 static_cast<NSInteger>(0), last);
-+  // Past either end the list only gives, harder the further it is pulled.
-+  _give = RubberBand(rows - selection, 0.8);
++  _row.target = Detent(rows, last);
 +
++  // Pulled back toward the edge, the menu folds back into the button, which
++  // goes slack; pushed in again, it opens again.
 +  BOOL cancelled = travel.x * kSideTravel < -kCancelTravel;
 +  if (cancelled != _cancelled) {
 +    _cancelled = cancelled;
 +    _cancel.target = cancelled ? 1 : 0;
-+    Tick(cancelled ? NSHapticFeedbackPatternLevelChange
-+                   : NSHapticFeedbackPatternAlignment);
++    _morph.target = cancelled ? 0 : 1;
++    _arm.target = cancelled ? 0 : 1;
++    Tick(NSHapticFeedbackPatternLevelChange);
 +  }
 +  if (selection != _selection) {
 +    _selection = selection;
-+    _row.target = selection;
 +    if (!cancelled) {
 +      Tick(NSHapticFeedbackPatternAlignment);
 +    }
 +  }
 +  [self startClock];
 +  [self layout];
-+}
-+
+ }
+ 
 +// Showing and dismissing //////////////////////////////////////////////////////
 +
  - (void)showPanelForView:(NSView*)view {
@@ -1029,7 +1056,12 @@
 +    return;
 +  }
 +  _dismissing = YES;
-+  _armedAtDismiss = _armed;
++  _armedAtDismiss = _menu ? !_cancelled : _armed;
++  if (_menu) {
++    // Folds back into the button, which then goes as a button would.
++    _morph.target = 0;
++    _exit.omega = 15;
++  }
 +  _dismissBounds = self.view.bounds;
 +  self.view.autoresizingMask = NSViewNotSizable;
 +  _exit.target = 1;
