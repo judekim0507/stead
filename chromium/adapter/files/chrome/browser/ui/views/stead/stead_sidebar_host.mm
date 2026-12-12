@@ -8,6 +8,8 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include <string.h>
+
+#include <cmath>
 #include "base/strings/sys_string_conversions.h"
 #include "ui/views/background.h"
 
@@ -55,16 +57,15 @@
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/view.h"
+#include "ui/views/widget/widget.h"
 
 // The empty view handed to the shell. The shell adds its GPUI view inside it
 // and is expected to track its bounds (e.g. with an autoresizing mask).
 @interface SteadSidebarContainerView : NSView <NSTextFieldDelegate>
 @property(nonatomic, copy) BOOL (^submitText)(NSString*);
-@property(nonatomic, copy) void (^reveal)(void);
 @property(nonatomic, copy) void (^restorePageFocus)(void);
 @property(nonatomic, strong) NSView* editor;
 @property(nonatomic, strong) NSTextField* field;
-@property(nonatomic, strong) NSTrackingArea* edge;
 - (void)editAddress:(NSString*)text;
 - (void)endEditing;
 @end
@@ -72,15 +73,20 @@
 @implementation SteadSidebarContainerView
 @synthesize field = _field;
 @synthesize editor = _editor;
-@synthesize edge = _edge;
 @synthesize submitText = _submitText;
-@synthesize reveal = _reveal;
 @synthesize restorePageFocus = _restorePageFocus;
 
 - (instancetype)initWithFrame:(NSRect)frame {
   if ((self = [super initWithFrame:frame])) {
     self.autoresizesSubviews = YES;
     self.clipsToBounds = YES;
+    // The window's ground, under GPUI: the same as BrowserView's when docked,
+    // and over the page while the sidebar comes out over it.
+    self.wantsLayer = YES;
+    self.layer.backgroundColor =
+        [NSColor colorWithSRGBRed:22 / 255.0 green:22 / 255.0 blue:22 / 255.0
+                            alpha:1]
+            .CGColor;
     self.accessibilityElement = YES;
     self.accessibilityRole = NSAccessibilityGroupRole;
     self.accessibilityLabel = @"Sidebar";
@@ -178,12 +184,6 @@
   return YES;
 }
 
-- (void)mouseEntered:(NSEvent*)event {
-  if (event.trackingArea == self.edge && self.reveal) {
-    self.reveal();
-  }
-}
-
 - (NSView*)hitTest:(NSPoint)point {
   NSPoint local = [self convertPoint:point fromView:self.superview];
   if (NSPointInRect(local, self.bounds)) {
@@ -196,9 +196,7 @@
 }
 
 - (void)mouseDown:(NSEvent*)event {
-  if (self.edge && self.reveal) {
-    self.reveal();
-  } else if (event.clickCount == 2) {
+  if (event.clickCount == 2) {
     [self.window performZoom:nil];
   } else {
     [self.window performWindowDragWithEvent:event];
@@ -212,7 +210,179 @@
 
 @end
 
+// The window's leading edge while the sidebar is away: the pointer entering
+// it brings the sidebar out, and leaving it (now as wide as the sidebar, with
+// some slack) sends it away again. Never takes clicks.
+@interface SteadSidebarEdgeView : NSView
+@property(nonatomic, copy) void (^entered)(void);
+@property(nonatomic, copy) void (^exited)(NSEvent*);
+@end
+
+@implementation SteadSidebarEdgeView
+@synthesize entered = _entered;
+@synthesize exited = _exited;
+
+- (instancetype)initWithFrame:(NSRect)frame {
+  if ((self = [super initWithFrame:frame])) {
+    [self addTrackingArea:[[NSTrackingArea alloc]
+                              initWithRect:NSZeroRect
+                                   options:NSTrackingMouseEnteredAndExited |
+                                           NSTrackingActiveInActiveApp |
+                                           NSTrackingInVisibleRect
+                                     owner:self
+                                  userInfo:nil]];
+  }
+  return self;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  return nil;
+}
+
+- (void)mouseEntered:(NSEvent*)event {
+  if (self.entered) {
+    self.entered();
+  }
+}
+
+- (void)mouseExited:(NSEvent*)event {
+  if (self.exited) {
+    self.exited(event);
+  }
+}
+@end
+
+// Over the page beside a sidebar that has come out over it: the window's
+// ground in the page's two leading corners, so the page's edge steps aside
+// to where it sits when docked, rounded as there, while its content stays
+// put. Never takes clicks.
+@interface SteadSidebarCornersView : NSView
+@end
+
+@implementation SteadSidebarCornersView {
+  CAShapeLayer* _shape;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+  if ((self = [super initWithFrame:frame])) {
+    self.wantsLayer = YES;
+    _shape = [CAShapeLayer layer];
+    _shape.fillColor = [NSColor colorWithSRGBRed:22 / 255.0
+                                           green:22 / 255.0
+                                            blue:22 / 255.0
+                                           alpha:1]
+                           .CGColor;
+    _shape.actions = @{@"path" : [NSNull null], @"bounds" : [NSNull null],
+                       @"position" : [NSNull null]};
+    [self.layer addSublayer:_shape];
+  }
+  return self;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  return nil;
+}
+
+- (void)layout {
+  [super layout];
+  const CGFloat r = NSWidth(self.bounds);
+  const CGFloat h = NSHeight(self.bounds);
+  CGMutablePathRef path = CGPathCreateMutable();
+  // The square at each corner, less the page's rounded corner.
+  CGPathMoveToPoint(path, nullptr, 0, 0);
+  CGPathAddLineToPoint(path, nullptr, r, 0);
+  CGPathAddArc(path, nullptr, r, r, r, -M_PI_2, M_PI, true);
+  CGPathCloseSubpath(path);
+  CGPathMoveToPoint(path, nullptr, 0, h);
+  CGPathAddLineToPoint(path, nullptr, r, h);
+  CGPathAddArc(path, nullptr, r, h - r, r, M_PI_2, M_PI, false);
+  CGPathCloseSubpath(path);
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  _shape.frame = self.layer.bounds;
+  _shape.geometryFlipped = !self.layer.geometryFlipped;
+  _shape.path = path;
+  [CATransaction commit];
+  CGPathRelease(path);
+}
+@end
+
+// Drives the sidebar's springs once a frame while they move.
+@interface SteadSidebarClock : NSObject
+@property(nonatomic, copy) void (^tick)(void);
+- (void)fire:(id)sender;
+@end
+
+@implementation SteadSidebarClock
+@synthesize tick = _tick;
+- (void)fire:(id)sender {
+  if (self.tick) {
+    self.tick();
+  }
+}
+@end
+
 namespace stead {
+
+namespace {
+
+// The gap left beside the page while the sidebar is away; the page's own
+// inset on its other sides.
+constexpr CGFloat kAwayGap = 8;
+// The page's corner radius (BrowserView rounds it the same).
+constexpr CGFloat kPageRadius = 8;
+// How near the leading edge the pointer brings the sidebar out, and how far
+// past it the sidebar then stays.
+constexpr CGFloat kPeekEdge = 12;
+constexpr CGFloat kPeekSlack = 16;
+
+// A critically damped spring, as the sidebar's own (src/motion.rs): moves
+// can be interrupted, and it never overshoots.
+struct Motion {
+  double value;
+  double target;
+  double omega;
+  double velocity = 0;
+
+  // Returns whether it is still moving.
+  bool Step(double dt) {
+    const double x = value - target;
+    if (std::abs(x) < 1e-3 && std::abs(velocity) < 1e-3) {
+      value = target;
+      velocity = 0;
+      return false;
+    }
+    const double decay = std::exp(-omega * dt);
+    const double c = velocity + omega * x;
+    value = target + (x + c * dt) * decay;
+    velocity = (c - omega * (x + c * dt)) * decay;
+    return true;
+  }
+};
+
+// Keeps `views` above every other subview of their superview, in order:
+// over the page, without taking them out of the window.
+NSComparisonResult FrontLast(__kindof NSView* a, __kindof NSView* b, void* context) {
+  NSArray* views = (__bridge NSArray*)context;
+  const NSUInteger ia = [views indexOfObjectIdenticalTo:a];
+  const NSUInteger ib = [views indexOfObjectIdenticalTo:b];
+  if (ia == ib) {
+    return NSOrderedSame;
+  }
+  if (ia == NSNotFound) {
+    return NSOrderedAscending;
+  }
+  if (ib == NSNotFound) {
+    return NSOrderedDescending;
+  }
+  return ia < ib ? NSOrderedAscending : NSOrderedDescending;
+}
+
+}  // namespace
 
 struct Icon {
   gfx::Image image;
@@ -249,6 +419,19 @@ struct ObjCStorage {
   SteadSidebarContainerView* __strong container = nil;
   // The window's own shortcuts; see OnLibraryLoaded().
   id __strong key_monitor = nil;
+  SteadSidebarEdgeView* __strong edge = nil;
+  SteadSidebarCornersView* __strong corners = nil;
+  SteadSidebarClock* __strong clock = nil;
+  // A CADisplayLink on macOS 14 and later, else an NSTimer.
+  id __strong ticker = nil;
+  CFTimeInterval last_tick = 0;
+  // How much room the page leaves the sidebar (1 docked, 0 away), and how
+  // far out the sidebar is (1 in place, 0 off the leading edge). They
+  // differ while it is out over the page.
+  Motion room{1, 1, 22};
+  Motion shown{1, 1, 30};
+  // Where the traffic lights sit with the sidebar in place.
+  std::optional<std::array<NSPoint, 3>> lights;
 };
 
 // The `ctx` handed to stead_mount_v1(). Outlives the mount: it is destroyed
@@ -389,9 +572,31 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
       }
     }
   };
-  objc_->container.reveal = ^{
+  // Away, the leading edge brings the sidebar out over the page; past it
+  // (and its slack) the sidebar goes again. Off the window's leading side
+  // it stays: the pointer only overshot the edge.
+  if (NSView* superview = objc_->container.superview) {
+    objc_->corners = [[SteadSidebarCornersView alloc] initWithFrame:NSZeroRect];
+    objc_->corners.hidden = YES;
+    [superview addSubview:objc_->corners];
+    objc_->edge = [[SteadSidebarEdgeView alloc] initWithFrame:NSZeroRect];
+    objc_->edge.hidden = YES;
+    objc_->edge.entered = ^{
+      if (weak) {
+        weak->SetPeeking(true);
+      }
+    };
+    objc_->edge.exited = ^(NSEvent* event) {
+      if (weak && event.locationInWindow.x >= 0) {
+        weak->SetPeeking(false);
+      }
+    };
+    [superview addSubview:objc_->edge];
+  }
+  objc_->clock = [[SteadSidebarClock alloc] init];
+  objc_->clock.tick = ^{
     if (weak) {
-      weak->SetCollapsed(false);
+      weak->Tick();
     }
   };
   // Browser shortcuts, as in Arc: ⌘S shows and hides the sidebar and ⌘⇧C
@@ -417,19 +622,12 @@ void SteadSidebarHost::Layout(const BrowserLayoutParams& local_params,
   if (!native_host_) {
     return;
   }
-  const int reserved = width();
-  if (!visible || reserved <= 0 || local_params.IsEmpty()) {
-    native_host_->SetVisible(false);
-    return;
-  }
-
-  const gfx::Rect& client = local_params.visual_client_area;
-  const gfx::Rect bounds(client.x(), client.y(),
-                         std::min(reserved, client.width()), client.height());
-  native_host_->SetBoundsRect(bounds);
-  native_host_->SetVisible(!bounds.IsEmpty());
-  if (focus_after_layout_ && !collapsed_ &&
-      bounds.width() >= kMinSidebarWidth) {
+  client_ = local_params.IsEmpty() ? gfx::Rect()
+                                   : local_params.visual_client_area;
+  visible_ = visible && width() > 0 && !client_.IsEmpty();
+  Place();
+  if (focus_after_layout_ && !collapsed_ && visible_ &&
+      std::min(width_, client_.width()) >= kMinSidebarWidth) {
     focus_after_layout_ = false;
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
@@ -442,30 +640,183 @@ void SteadSidebarHost::Layout(const BrowserLayoutParams& local_params,
   }
 }
 
+void SteadSidebarHost::Place() {
+  if (!native_host_ || !objc_ || !objc_->container) {
+    return;
+  }
+  const double shown = objc_->shown.value;
+  // The sidebar's leading edge: 0 in place, its width off the window.
+  const int sidebar_x = static_cast<int>(std::lround(-width_ * (1 - shown)));
+  const bool out = visible_ && shown > 0.001;
+  if (out) {
+    native_host_->SetBoundsRect(gfx::Rect(client_.x() + sidebar_x, client_.y(),
+                                          std::min(width_, client_.width()),
+                                          client_.height()));
+  }
+  native_host_->SetVisible(out);
+
+  NSView* superview = objc_->container.superview;
+  views::Widget* widget = browser_view_->GetWidget();
+  if (!superview || !widget) {
+    return;
+  }
+  // BrowserView-local x and width, across the client area, in the
+  // superview's coordinates (as NativeViewHostMac converts).
+  const gfx::Rect client = browser_view_->ConvertRectToWidget(client_);
+  const int height = widget->GetClientAreaBoundsInScreen().height();
+  const auto cocoa = [&](CGFloat x, CGFloat width, CGFloat inset) {
+    return [superview
+        convertRect:NSMakeRect(client.x() + x,
+                               height - client.bottom() + inset, width,
+                               client.height() - inset * 2)
+           fromView:nil];
+  };
+
+  // Out over the page, the page's edge steps aside to where it sits docked,
+  // rounded as there.
+  const CGFloat card = width_ * shown;
+  const bool stepped = out && card > reserved_ + 0.5;
+  objc_->corners.hidden = !stepped;
+  if (stepped) {
+    objc_->corners.frame = cocoa(card, kPageRadius, kAwayGap);
+  }
+
+  // Away: the edge that brings it out, as wide as the sidebar while it is.
+  const bool away = visible_ && collapsed_;
+  objc_->edge.hidden = !away;
+  if (away) {
+    objc_->edge.frame =
+        cocoa(0, peeking_ ? width_ + kPeekSlack : kPeekEdge, 0);
+  }
+
+  // The traffic lights belong to the sidebar's top row and travel with it.
+  NSWindow* window = superview.window;
+  const std::array<NSWindowButton, 3> kinds = {
+      NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
+  if (sidebar_x == 0 || !visible_) {
+    if (objc_->lights) {
+      for (size_t i = 0; i < kinds.size(); ++i) {
+        NSButton* button = [window standardWindowButton:kinds[i]];
+        [button setFrameOrigin:(*objc_->lights)[i]];
+        button.hidden = NO;
+      }
+      objc_->lights.reset();
+    }
+    return;
+  }
+  if (!objc_->lights) {
+    std::array<NSPoint, 3> origins;
+    for (size_t i = 0; i < kinds.size(); ++i) {
+      origins[i] = [window standardWindowButton:kinds[i]].frame.origin;
+    }
+    objc_->lights = origins;
+  }
+  for (size_t i = 0; i < kinds.size(); ++i) {
+    NSButton* button = [window standardWindowButton:kinds[i]];
+    NSPoint origin = (*objc_->lights)[i];
+    origin.x += sidebar_x;
+    [button setFrameOrigin:origin];
+    button.hidden = !out;
+  }
+}
+
 void SteadSidebarHost::SetCollapsed(bool collapsed) {
   if (!active_ || collapsed == collapsed_) {
     return;
   }
   collapsed_ = collapsed;
+  // Docking a peek opens the room under it; going away goes, even with the
+  // pointer over it.
+  peeking_ = false;
   SteadSidebarContainerView* view = objc_->container;
   [view endEditing];
   if (collapsed) {
-    view.edge = [[NSTrackingArea alloc]
-        initWithRect:NSZeroRect
-             options:NSTrackingActiveInKeyWindow |
-                     NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect
-               owner:view
-            userInfo:nil];
-    [view addTrackingArea:view.edge];
-  } else if (view.edge) {
-    [view removeTrackingArea:view.edge];
-    view.edge = nil;
+    NSResponder* responder = view.window.firstResponder;
+    if ([responder isKindOfClass:[NSView class]] &&
+        [(NSView*)responder isDescendantOf:view] && view.restorePageFocus) {
+      view.restorePageFocus();
+    }
   }
-  for (NSWindowButton button :
-       {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton}) {
-    [view.window standardWindowButton:button].hidden = collapsed;
+  objc_->room.target = collapsed ? 0 : 1;
+  objc_->shown.target = collapsed ? 0 : 1;
+  Tick();
+}
+
+void SteadSidebarHost::SetPeeking(bool peeking) {
+  if (!active_ || !collapsed_ || peeking == peeking_) {
+    return;
   }
-  browser_view_->InvalidateLayout();
+  peeking_ = peeking;
+  objc_->shown.target = peeking ? 1 : 0;
+  if (peeking) {
+    [NSHapticFeedbackManager.defaultPerformer
+        performFeedbackPattern:NSHapticFeedbackPatternAlignment
+               performanceTime:NSHapticFeedbackPerformanceTimeNow];
+  }
+  Tick();
+}
+
+void SteadSidebarHost::Tick() {
+  if (!objc_ || !objc_->container) {
+    return;
+  }
+  const CFTimeInterval now = CACurrentMediaTime();
+  const bool starting = !objc_->ticker;
+  const double dt =
+      starting ? 0 : std::min(now - objc_->last_tick, 1.0 / 30);
+  objc_->last_tick = now;
+  if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+    objc_->room.value = objc_->room.target;
+    objc_->shown.value = objc_->shown.target;
+  }
+  bool moving = objc_->room.Step(dt);
+  moving |= objc_->shown.Step(dt);
+
+  if (!objc_->clock) {
+    // Not mounted yet: nothing to animate.
+    objc_->room.value = objc_->room.target;
+    objc_->shown.value = objc_->shown.target;
+    moving = false;
+  }
+  if (starting && moving) {
+    // Over the page while it comes out: above whatever the page added since.
+    NSView* superview = objc_->container.superview;
+    NSArray* front = @[ objc_->container, objc_->corners ?: objc_->container,
+                        objc_->edge ?: objc_->container ];
+    [superview sortSubviewsUsingFunction:FrontLast
+                                 context:(__bridge void*)front];
+    NSView* source = superview ?: objc_->container;
+    if (@available(macOS 14.0, *)) {
+      CADisplayLink* link =
+          [source displayLinkWithTarget:objc_->clock selector:@selector(fire:)];
+      [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+      objc_->ticker = link;
+    } else {
+      NSTimer* timer = [NSTimer timerWithTimeInterval:1.0 / 120
+                                               target:objc_->clock
+                                             selector:@selector(fire:)
+                                             userInfo:nil
+                                              repeats:YES];
+      [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+      objc_->ticker = timer;
+    }
+  } else if (!moving && objc_->ticker) {
+    [objc_->ticker invalidate];
+    objc_->ticker = nil;
+  }
+
+  // The page's room, whole points; it lays out with the sidebar in one pass.
+  const double room = objc_->room.value;
+  const int reserved = static_cast<int>(
+      std::lround(width_ * room + kAwayGap * (1 - room)));
+  if (reserved != reserved_) {
+    reserved_ = reserved;
+    browser_view_->InvalidateLayout();
+    if (views::Widget* widget = browser_view_->GetWidget()) {
+      widget->LayoutRootViewIfNecessary();
+    }
+  }
+  Place();
 }
 
 bool SteadSidebarHost::HandleShortcut(NSEvent* event) {
@@ -536,6 +887,28 @@ void SteadSidebarHost::TearDown(bool relayout) {
   if (objc_ && objc_->key_monitor) {
     [NSEvent removeMonitor:objc_->key_monitor];
     objc_->key_monitor = nil;
+  }
+  if (objc_) {
+    [objc_->ticker invalidate];
+    objc_->ticker = nil;
+    objc_->clock = nil;
+    [objc_->edge removeFromSuperview];
+    objc_->edge = nil;
+    [objc_->corners removeFromSuperview];
+    objc_->corners = nil;
+    // Traffic lights back where they belong.
+    if (objc_->lights && objc_->container.window) {
+      NSWindow* window = objc_->container.window;
+      const NSWindowButton kinds[] = {NSWindowCloseButton,
+                                      NSWindowMiniaturizeButton,
+                                      NSWindowZoomButton};
+      for (size_t i = 0; i < 3; ++i) {
+        NSButton* button = [window standardWindowButton:kinds[i]];
+        [button setFrameOrigin:(*objc_->lights)[i]];
+        button.hidden = NO;
+      }
+      objc_->lights.reset();
+    }
   }
   [objc_->container endEditing];
   // Unmount while the NSView is still in the window, then free the ctx.
@@ -756,7 +1129,8 @@ void SteadSidebarHost::HandleAction(std::string action,
   }
   switch (*type) {
     case ActionType::kCollapse:
-      SetCollapsed(true);
+      // The toolbar's sidebar button: away when docked; docks a peek.
+      SetCollapsed(!collapsed_);
       return;
     case ActionType::kPageInfo:
       if (page_info && ResolveTab(tab_id, false) == model->active_index()) {
@@ -897,6 +1271,9 @@ void SteadSidebarHost::HandleAction(std::string action,
       const std::optional<int> width = ParseWidth(value);
       if (width && *width != width_) {
         width_ = *width;
+        if (!collapsed_ && !objc_->ticker) {
+          reserved_ = width_;
+        }
         browser_view_->InvalidateLayout();
       }
       return;

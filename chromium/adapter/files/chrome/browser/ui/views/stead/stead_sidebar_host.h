@@ -55,10 +55,14 @@ class SteadSidebarHost : public TabStripModelObserver {
   SteadSidebarHost& operator=(const SteadSidebarHost&) = delete;
   ~SteadSidebarHost() override;
 
-  // Width in DIPs to reserve at the leading edge; 0 when inactive.
-  int width() const { return active_ ? (collapsed_ ? 8 : width_) : 0; }
+  // Width in DIPs to reserve at the leading edge; 0 when inactive. It springs
+  // between the sidebar's width and a narrow gap as the sidebar docks and
+  // goes away.
+  int width() const { return active_ ? reserved_ : 0; }
 
   void FocusAddress(const std::u16string& text);
+  // Docks the sidebar or sends it away, animated. Away, the pointer at the
+  // window's leading edge brings it back over the page, which stays put.
   void SetCollapsed(bool collapsed);
   bool collapsed() const { return collapsed_; }
   base::RepeatingCallback<bool(const std::u16string&)> submit;
@@ -104,6 +108,14 @@ class SteadSidebarHost : public TabStripModelObserver {
   void ScheduleSync();
   // ⌘S and ⌘⇧C in this window; whether |event| was one of them.
   bool HandleShortcut(NSEvent* event);
+
+  // The sidebar over the page while away, from the pointer at the edge.
+  void SetPeeking(bool peeking);
+  // Steps the springs a frame; stops the clock once they rest.
+  void Tick();
+  // Moves the sidebar, the page corners beside it, the edge that brings it
+  // back and the traffic lights to the springs' current values.
+  void Place();
   void SyncNow();
   WindowSnapshot BuildSnapshot(bool* icons_changed);
 
@@ -129,8 +141,13 @@ class SteadSidebarHost : public TabStripModelObserver {
   bool active_ = true;
   bool shut_down_ = false;
   bool collapsed_ = false;
+  bool peeking_ = false;
   bool focus_after_layout_ = false;
   int width_ = kDefaultSidebarWidth;
+  int reserved_ = kDefaultSidebarWidth;
+  // BrowserView-local client area and visibility from the last Layout().
+  gfx::Rect client_;
+  bool visible_ = false;
 
   bool sync_scheduled_ = false;
   std::string last_json_;
