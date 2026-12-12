@@ -1,0 +1,283 @@
+//! The macOS browser process calls these entry points synchronously on its UI
+//! thread. Chromium owns the tabs, the host view, and all task scheduling.
+//! No Rust allocations or pointers to Chromium objects cross back to C++.
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::{CStr, CString, c_char, c_void},
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+    sync::Arc,
+};
+
+use gpui::{
+    AppContext, Application, ApplicationHandle, MacosWindowBackground, QuitMode, WindowHandle,
+    WindowOptions,
+};
+use gpui_platform::MacPlatform;
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSColor, NSView,
+};
+use serde::Deserialize;
+
+use crate::{Assets, browser::Browser};
+
+#[derive(Deserialize)]
+pub struct Snapshot {
+    pub tabs: Vec<Tab>,
+    pub active: u64,
+    #[serde(default)]
+    pub selected: Vec<u64>,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    #[serde(default)]
+    pub insecure: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Tab {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub pinned: bool,
+    pub loading: bool,
+    #[serde(skip)]
+    pub favicon: Option<Arc<gpui::RenderImage>>,
+}
+
+type SendCommand = unsafe extern "C" fn(*mut c_void, *const c_char, u64, *const c_char);
+
+struct Connection {
+    context: *mut c_void,
+    send: SendCommand,
+    attached: Cell<bool>,
+}
+
+#[derive(Clone)]
+pub struct Session(Rc<Connection>);
+
+impl Session {
+    pub fn command(&self, action: &str, tab: u64, value: &str) {
+        if !self.0.attached.get() {
+            return;
+        }
+        let (Ok(action), Ok(value)) = (CString::new(action), CString::new(value)) else {
+            return;
+        };
+        // SAFETY: unmount invalidates all session clones before the host
+        // releases its context. The host copies strings and posts a task.
+        unsafe { (self.0.send)(self.0.context, action.as_ptr(), tab, value.as_ptr()) };
+    }
+}
+
+struct Mount {
+    window: WindowHandle<Browser>,
+    session: Session,
+    icons: HashMap<u64, Arc<gpui::RenderImage>>,
+    pending: HashMap<u64, Option<Arc<gpui::RenderImage>>>,
+}
+
+struct Shell {
+    app: ApplicationHandle,
+    parent: Rc<Cell<Option<Retained<NSView>>>>,
+    windows: HashMap<u64, Mount>,
+    next_id: u64,
+}
+
+impl Shell {
+    fn new() -> Self {
+        let parent = Rc::new(Cell::new(None));
+        let pending = parent.clone();
+        let platform = MacPlatform::hosted_view(move |_| {
+            pending
+                .take()
+                .ok_or_else(|| std::io::Error::other("missing Stead mount point").into())
+        });
+        let app = Application::with_platform(Rc::new(platform))
+            .with_assets(Assets)
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|_| {});
+        Self {
+            app,
+            parent,
+            windows: HashMap::new(),
+            next_id: 1,
+        }
+    }
+
+    fn mount(&mut self, view: Retained<NSView>, session: Session) -> u64 {
+        if view.window().is_none() || view.subviews().count() != 0 {
+            return 0;
+        }
+        view.setWantsLayer(true);
+        if let Some(layer) = view.layer() {
+            let g = 22.0 / 255.0;
+            let color = NSColor::colorWithSRGBRed_green_blue_alpha(g, g, g, 1.0);
+            layer.setBackgroundColor(Some(&color.CGColor()));
+        }
+        view.setAppearance(
+            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref(),
+        );
+        self.parent.set(Some(view));
+        let options = WindowOptions {
+            macos_window_background: MacosWindowBackground::Transparent,
+            focus: false,
+            show: false,
+            ..Default::default()
+        };
+        let result = self.app.update(|cx| {
+            cx.open_window(options, |_, cx| {
+                cx.new(|cx| {
+                    let mut browser = Browser::empty(cx);
+                    browser.connect(session.clone(), cx);
+                    browser
+                })
+            })
+        });
+        self.parent.take();
+        let window = match result {
+            Ok(window) => window,
+            Err(err) => {
+                session.0.attached.set(false);
+                eprintln!("Stead couldn't mount the sidebar ({err})");
+                return 0;
+            }
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        self.windows.insert(
+            id,
+            Mount {
+                window,
+                session,
+                icons: HashMap::new(),
+                pending: HashMap::new(),
+            },
+        );
+        id
+    }
+}
+
+thread_local! {
+    static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
+}
+
+fn on_ui_thread<T: Default>(f: impl FnOnce(&mut Option<Shell>) -> T) -> T {
+    if MainThreadMarker::new().is_none() {
+        return T::default();
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        SHELL.with(|shell| f(&mut shell.borrow_mut()))
+    }))
+    .unwrap_or_default()
+}
+
+/// # Safety
+/// Pass an attached, dedicated NSView and a callback/context pair that
+/// stays valid until unmount. All calls must be serialized on the UI thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stead_mount_v1(
+    parent: *mut NSView,
+    context: *mut c_void,
+    send: Option<SendCommand>,
+) -> u64 {
+    on_ui_thread(|shell| {
+        let (Some(view), Some(send)) = (unsafe { Retained::retain(parent) }, send) else {
+            return 0;
+        };
+        let session = Session(Rc::new(Connection {
+            context,
+            send,
+            attached: Cell::new(true),
+        }));
+        shell.get_or_insert_with(Shell::new).mount(view, session)
+    })
+}
+
+/// Stage only changed favicons. The immediately following snapshot commits
+/// them, so a page title and icon replacement are presented together.
+///
+/// # Safety
+/// A non-null pointer must reference a top-down, tightly packed 32x32
+/// straight-alpha BGRA8 bitmap for this call. Null clears the old icon.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stead_favicon_v1(id: u64, tab: u64, pixels: *const u8) {
+    on_ui_thread(|shell| {
+        let Some(mount) = shell.as_mut().and_then(|s| s.windows.get_mut(&id)) else {
+            return;
+        };
+        let icon = if pixels.is_null() {
+            None
+        } else {
+            let bgra = unsafe { std::slice::from_raw_parts(pixels, 32 * 32 * 4) };
+            let frame = image::RgbaImage::from_raw(32, 32, bgra.to_vec()).unwrap();
+            Some(Arc::new(gpui::RenderImage::new([image::Frame::new(frame)])))
+        };
+        mount.pending.insert(tab, icon);
+    });
+}
+
+/// # Safety
+/// json must point to a borrowed, NUL-terminated UTF-8 snapshot for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stead_sync_v1(id: u64, json: *const c_char) {
+    if json.is_null() {
+        return;
+    }
+    on_ui_thread(|shell| {
+        let Some(shell) = shell else { return };
+        let Some(mount) = shell.windows.get_mut(&id) else {
+            return;
+        };
+        let bytes = unsafe { CStr::from_ptr(json) }.to_bytes();
+        let Ok(mut snapshot) = serde_json::from_slice::<Snapshot>(bytes) else {
+            return;
+        };
+        let updated = shell.app.update(|cx| {
+            mount.window.update(cx, |browser, window, cx| {
+                if !mount.pending.is_empty() || !mount.icons.is_empty() {
+                    let mut old = std::mem::take(&mut mount.icons);
+                    for tab in &mut snapshot.tabs {
+                        tab.favicon = mount
+                            .pending
+                            .remove(&tab.id)
+                            .unwrap_or_else(|| old.remove(&tab.id));
+                        if let Some(icon) = &tab.favicon {
+                            mount.icons.insert(tab.id, icon.clone());
+                        }
+                    }
+                    mount.pending.clear();
+                    for icon in old.into_values() {
+                        let _ = window.drop_image(icon);
+                    }
+                }
+                browser.sync_tabs(snapshot, cx);
+            })
+        });
+        // AppKit can detach a parent before Chromium tears down its host.
+        if updated.is_err() {
+            mount.session.0.attached.set(false);
+            shell.windows.remove(&id);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn stead_unmount_v1(id: u64) {
+    on_ui_thread(|shell| {
+        let Some(shell) = shell else { return };
+        let Some(mount) = shell.windows.remove(&id) else {
+            return;
+        };
+        mount.session.0.attached.set(false);
+        shell.app.update(|cx| {
+            let _ = mount.window.update(cx, |_, window, _| {
+                for icon in mount.icons.into_values() {
+                    let _ = window.drop_image(icon);
+                }
+                window.remove_window();
+            });
+        });
+    });
+}

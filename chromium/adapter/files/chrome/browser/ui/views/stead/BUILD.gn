@@ -1,0 +1,80 @@
+# Copyright 2026 The Stead Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Stead GPUI sidebar host for normal browser windows on macOS.
+# Depended on by //chrome/browser/ui/views/frame:browser_view, which owns a
+# stead::SteadSidebarHost per window when --stead-shell is present.
+
+assert(is_mac)
+
+# Pure helpers: snapshot JSON, action parsing.
+source_set("model") {
+  sources = [
+    "stead_sidebar_model.cc",
+    "stead_sidebar_model.h",
+  ]
+  public_deps = [ "//url" ]
+  deps = [
+    "//base",
+    "//components/url_formatter",
+  ]
+}
+
+# Signature and placement checks; no //base, so it also builds standalone.
+source_set("verify") {
+  sources = [
+    "stead_shell_verify.h",
+    "stead_shell_verify.mm",
+  ]
+  frameworks = [
+    "CoreFoundation.framework",
+    "Security.framework",
+  ]
+}
+
+source_set("stead") {
+  sources = [
+    "stead_shell_abi.h",
+    "stead_shell_library.h",
+    "stead_shell_library.mm",
+    "stead_sidebar_host.h",
+    "stead_sidebar_host.mm",
+  ]
+  public_deps = [
+    ":model",
+    "//base",
+    "//chrome/browser/ui/tabs:tab_strip_model_observer",
+    "//ui/gfx/geometry",
+  ]
+  deps = [
+    ":verify",
+    "//chrome/browser/ui:browser_commands",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_enums",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/views/frame:browser_view_layout_params",
+    "//components/tabs:public",
+    "//content/public/browser",
+    "//content/public/common",
+    "//ui/base",
+    "//skia",
+    "//ui/gfx",
+    "//ui/views",
+  ]
+  frameworks = [
+    "AppKit.framework",
+    "Foundation.framework",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [ "stead_sidebar_model_unittest.cc" ]
+  deps = [
+    ":model",
+    "//base",
+    "//testing/gtest",
+    "//url",
+  ]
+}

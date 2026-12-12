@@ -1,0 +1,169 @@
+// Copyright 2026 The Stead Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "chrome/browser/ui/views/stead/stead_sidebar_model.h"
+
+#include <cmath>
+#include <string>
+
+#include "base/json/string_escape.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "components/url_formatter/url_fixer.h"
+#include "url/url_constants.h"
+
+namespace stead {
+
+namespace {
+
+void AppendKey(std::string_view key, std::string* out) {
+  out->push_back('"');
+  out->append(key);
+  out->append("\":");
+}
+
+void AppendString(std::string_view key,
+                  std::string_view value,
+                  std::string* out) {
+  AppendKey(key, out);
+  base::EscapeJSONString(value, /*put_in_quotes=*/true, out);
+}
+
+void AppendBool(std::string_view key, bool value, std::string* out) {
+  AppendKey(key, out);
+  out->append(value ? "true" : "false");
+}
+
+void AppendU64(std::string_view key, uint64_t value, std::string* out) {
+  AppendKey(key, out);
+  out->append(base::NumberToString(value));
+}
+
+}  // namespace
+
+std::string SnapshotToJson(const WindowSnapshot& snapshot) {
+  std::string out;
+  out.reserve(64 + snapshot.tabs.size() * 160);
+  out.append("{\"tabs\":[");
+  bool first = true;
+  for (const TabSnapshot& tab : snapshot.tabs) {
+    if (!first) {
+      out.push_back(',');
+    }
+    first = false;
+    out.push_back('{');
+    AppendU64("id", tab.id, &out);
+    out.push_back(',');
+    AppendString("title", tab.title, &out);
+    out.push_back(',');
+    std::string_view url = tab.url;
+    if (url.size() > kMaxSnapshotUrlLength) {
+      url = url.substr(0, kMaxSnapshotUrlLength);
+    }
+    AppendString("url", url, &out);
+    out.push_back(',');
+    AppendBool("pinned", tab.pinned, &out);
+    out.push_back(',');
+    AppendBool("loading", tab.loading, &out);
+    out.push_back('}');
+  }
+  out.append("],");
+  AppendU64("active", snapshot.active, &out);
+  out.push_back(',');
+  AppendBool("can_go_back", snapshot.can_go_back, &out);
+  out.push_back(',');
+  AppendBool("can_go_forward", snapshot.can_go_forward, &out);
+  if (!snapshot.selected.empty()) {
+    out.append(",\"selected\":[");
+    bool first_selected = true;
+    for (uint64_t id : snapshot.selected) {
+      if (!first_selected) {
+        out.push_back(',');
+      }
+      first_selected = false;
+      out.append(base::NumberToString(id));
+    }
+    out.push_back(']');
+  }
+  if (snapshot.insecure) {
+    out.push_back(',');
+    AppendBool("insecure", true, &out);
+  }
+  out.push_back('}');
+  return out;
+}
+
+std::optional<ActionType> ParseActionType(std::string_view action) {
+  static constexpr struct {
+    std::string_view name;
+    ActionType type;
+  } kActions[] = {
+      {"activate", ActionType::kActivate}, {"close", ActionType::kClose},
+      {"new", ActionType::kNew},           {"navigate", ActionType::kNavigate},
+      {"omnibox", ActionType::kOmnibox},   {"back", ActionType::kBack},
+      {"forward", ActionType::kForward},   {"reload", ActionType::kReload},
+      {"stop", ActionType::kStop},         {"restore", ActionType::kRestore},
+      {"move", ActionType::kMove},         {"pin", ActionType::kPin},
+      {"width", ActionType::kWidth},          {"page-info", ActionType::kPageInfo},
+      {"collapse", ActionType::kCollapse},  {"select", ActionType::kSelect},
+  };
+  for (const auto& entry : kActions) {
+    if (entry.name == action) {
+      return entry.type;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<int> ParseIndex(std::string_view value) {
+  int index = 0;
+  if (!base::StringToInt(base::TrimWhitespaceASCII(value, base::TRIM_ALL),
+                         &index) ||
+      index < 0) {
+    return std::nullopt;
+  }
+  return index;
+}
+
+std::optional<bool> ParsePinned(std::string_view value) {
+  value = base::TrimWhitespaceASCII(value, base::TRIM_ALL);
+  if (value == "1" || value == "true") {
+    return true;
+  }
+  if (value == "0" || value == "false") {
+    return false;
+  }
+  return std::nullopt;
+}
+
+std::optional<int> ParseWidth(std::string_view value) {
+  double width = 0;
+  if (!base::StringToDouble(base::TrimWhitespaceASCII(value, base::TRIM_ALL),
+                            &width) ||
+      !std::isfinite(width) || width <= 0) {
+    return std::nullopt;
+  }
+  width = std::round(width);
+  if (width < kMinSidebarWidth) {
+    return kMinSidebarWidth;
+  }
+  if (width > kMaxSidebarWidth) {
+    return kMaxSidebarWidth;
+  }
+  return static_cast<int>(width);
+}
+
+std::optional<GURL> ParseNavigationUrl(std::string_view value) {
+  value = base::TrimWhitespaceASCII(value, base::TRIM_ALL);
+  if (value.empty() || value.size() > kMaxValueLength) {
+    return std::nullopt;
+  }
+  GURL url = url_formatter::FixupURL(std::string(value), std::string());
+  if (!url.is_valid() || url.SchemeIs(url::kJavaScriptScheme)) {
+    return std::nullopt;
+  }
+  return url;
+}
+
+}  // namespace stead

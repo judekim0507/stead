@@ -1,0 +1,353 @@
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -1008,6 +1008,7 @@
+   if (is_mac) {
+     deps += [
+       ":immersive_mode_overlay_views_mac",
++      "//chrome/browser/ui/views/stead",
+       "//chrome/browser:global_keyboard_shortcuts_mac",
+       "//chrome/browser/ui:fullscreen_util_mac",
+       "//components/remote_cocoa/app_shim",
+@@ -2215,6 +2216,10 @@
+   if (is_win) {
+     sources += [ "windows_caption_button_unittest.cc" ]
+     deps += [ ":windows_caption_button" ]
++  }
++
++  if (is_mac) {
++    deps += [ "//chrome/browser/ui/views/stead:unit_tests" ]
+   }
+ 
+   if (!is_chromeos) {
+diff --git a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+--- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+@@ -279,6 +279,10 @@
+   if (browser_view_ && browser_view_->browser_widget() &&
+       browser_view_->browser_widget()->GetFrameView()) {
+     *override_titlebar_height = true;
++    if (browser_view_->GetSteadSidebarWidth() > 0) {
++      *titlebar_height = 44;
++      return;
++    }
+     const auto top_element_info = browser_view_->GetFrameElementInfo();
+ 
+     *titlebar_height =
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -400,6 +400,11 @@
+ #include "chrome/browser/global_keyboard_shortcuts_mac.h"
+ #include "chrome/browser/ui/fullscreen_util_mac.h"
+ #include "chrome/browser/ui/views/frame/immersive_mode_overlay_views_mac.h"
++#include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
++#include "chrome/browser/ui/views/stead/stead_sidebar_host.h"
++#include "components/omnibox/browser/location_bar_model.h"
++#include "components/omnibox/browser/omnibox_text_util.h"
++#include "ui/views/background.h"
+ #include "components/remote_cocoa/app_shim/application_bridge.h"
+ #include "components/remote_cocoa/browser/application_host.h"
+ #endif
+@@ -1129,6 +1134,11 @@
+   // other cleanups that destroy views referenced in the layout manager.
+   SetLayoutManager(nullptr);
+ 
++#if BUILDFLAG(IS_MAC)
++  // Normally already shut down in OnWidgetDestroying().
++  stead_sidebar_.reset();
++#endif
++
+   tab_search_bubble_host_.reset();
+ 
+   global_error_observation_.Reset();
+@@ -2421,6 +2431,13 @@
+ }
+ 
+ void BrowserView::SetFocusToLocationBar(bool is_user_initiated) {
++#if BUILDFLAG(IS_MAC)
++  if (GetSteadSidebarWidth() > 0 && GetLocationBar()) {
++    stead_sidebar_->FocusAddress(
++        GetLocationBar()->GetLocationBarModel()->GetFormattedFullURL());
++    return;
++  }
++#endif
+   // On Windows, changing focus to the location bar causes the browser window to
+   // become active. This can steal focus if the user has another window open
+   // already. On Chrome OS, changing focus makes a view believe it has a focus
+@@ -4246,6 +4263,14 @@
+   // Permanently suppress layout during teardown to avoid running layout on
+   // destroying child views or widgets.
+   suppress_layout_for_teardown_ = true;
++
++#if BUILDFLAG(IS_MAC)
++  // Unmount the Stead sidebar and stop observing tabs before they are
++  // destroyed below.
++  if (stead_sidebar_) {
++    stead_sidebar_->Shutdown();
++  }
++#endif
+ 
+   // Destroy any remaining WebContents early on. Doing so may result in
+   // calling back to one of the Views/LayoutManagers or supporting classes of
+@@ -4929,8 +4954,50 @@
+ 
+ gfx::Size BrowserView::GetMinimumSize() const {
+   auto* const layout = GetBrowserViewLayout();
+-  return layout ? layout->GetMinimumSize(this) : gfx::Size();
+-}
++  gfx::Size size = layout ? layout->GetMinimumSize(this) : gfx::Size();
++  if (!size.IsEmpty()) {
++    size.Enlarge(GetSteadSidebarWidth(), 0);
++  }
++  return size;
++}
++
++int BrowserView::GetSteadSidebarWidth() const {
++#if BUILDFLAG(IS_MAC)
++  if (stead_sidebar_ && ShouldShowSteadSidebar()) {
++    return stead_sidebar_->width();
++  }
++#endif
++  return 0;
++}
++
++#if BUILDFLAG(IS_MAC)
++bool BrowserView::ShouldShowSteadSidebar() const {
++  // Tab (content) fullscreen gives the page the whole screen.
++  return !(IsFullscreen() && fullscreen_utils::IsInContentFullscreen(browser_));
++}
++
++void BrowserView::LayoutSteadSidebar() {
++  if (!stead_sidebar_) {
++    return;
++  }
++  const BrowserFrameView* const frame = GetFrameView();
++  BrowserLayoutParams params =
++      frame ? frame->GetBrowserLayoutParams() : BrowserLayoutParams();
++  if (!params.IsEmpty()) {
++    // Same conversion as BrowserViewLayoutDelegateImpl, before the sidebar
++    // inset is applied.
++    params = params.InLocalCoordinates(
++        params.visual_client_area.Contains(bounds())
++            ? bounds()
++            : params.visual_client_area);
++  }
++  stead_sidebar_->Layout(params, ShouldShowSteadSidebar());
++  if (stead_sidebar_->width()) {
++    multi_contents_view_->SetBackgroundRadii(
++        gfx::RoundedCornersF(ShouldShowSteadSidebar() ? 8.f : 0.f));
++  }
++}
++#endif  // BUILDFLAG(IS_MAC)
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+ // BrowserView, views::View overrides:
+@@ -4998,6 +5065,10 @@
+   toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
+   GetFrameView()->UpdateMinimumSize();
+ 
++#if BUILDFLAG(IS_MAC)
++  LayoutSteadSidebar();
++#endif
++
+   if (omnibox::IsWebUIOmniboxInBrowserViewEnabled()) {
+     // When the WebUI Omnibox is embedded directly in the `BrowserView` (instead
+     // of being a separate popup widget), its layout depends on the position of
+@@ -5296,6 +5367,46 @@
+           views::features::kSkipRedundantSetNativeThemeUpdate)) {
+     FrameColorsChanged();
+   }
++
++#if BUILDFLAG(IS_MAC)
++  // Stead: host the GPUI sidebar in normal windows when --stead-shell is set.
++  // Fails safe: without a valid shell library the window keeps its stock
++  // layout.
++  stead_sidebar_ = stead::SteadSidebarHost::MaybeCreate(browser_, this);
++  if (stead_sidebar_) {
++    // The sidebar owns editing. Chromium still resolves the text with this
++    // profile's omnibox services, including the configured search provider.
++    stead_sidebar_->submit = base::BindRepeating(
++        [](base::WeakPtr<BrowserView> owner, const std::u16string& text) {
++          if (!owner || !owner->GetLocationBar()) {
++            return false;
++          }
++          auto* controller = owner->GetLocationBar()->GetOmniboxController();
++          const auto input = omnibox::SanitizeTextForPaste(text);
++          if (!controller || !controller->edit_model()->CanPasteAndGo(input)) {
++            return false;
++          }
++          controller->edit_model()->PasteAndGo(input);
++          return true;
++        }, weak_ptr_factory_.GetWeakPtr());
++    stead_sidebar_->insecure = base::BindRepeating(
++        [](base::WeakPtr<BrowserView> owner) {
++          if (!owner || !owner->GetLocationBar()) {
++            return false;
++          }
++          const auto level = owner->GetLocationBar()->GetLocationBarModel()
++                                 ->GetSecurityLevel();
++          return level == security_state::DANGEROUS ||
++                 level == security_state::WARNING;
++        }, weak_ptr_factory_.GetWeakPtr());
++    stead_sidebar_->page_info = base::BindRepeating(
++        [](base::WeakPtr<BrowserView> owner) {
++          if (owner && owner->toolbar_ && owner->toolbar_->location_bar_view()) {
++            owner->toolbar_->location_bar_view()->ShowPageInfoDialog();
++          }
++        }, weak_ptr_factory_.GetWeakPtr());
++  }
++#endif
+ }
+ 
+ void BrowserView::RemovedFromWidget() {
+diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -121,6 +121,10 @@
+ enum class Channel;
+ }
+ 
++namespace stead {
++class SteadSidebarHost;
++}  // namespace stead
++
+ namespace views {
+ class LabelButton;
+ class NativeViewHost;
+@@ -188,6 +192,11 @@
+   // Returns a BrowserWindowInterface instance of this view.
+   BrowserWindowInterface* browser() { return browser_; }
+   const BrowserWindowInterface* browser() const { return browser_; }
++
++  // Stead: width in DIPs reserved at the leading edge for the GPUI sidebar
++  // (macOS normal windows with --stead-shell); 0 when there is none. The
++  // layout delegate insets the browser layout by this much.
++  int GetSteadSidebarWidth() const;
+ 
+   Profile* GetProfile() const;
+ 
+@@ -1420,6 +1429,17 @@
+   base::EnumSet<TabStripAndWebAppViewsReparentedState>
+       tab_strip_web_apps_reparented_state_;
+ 
++#if BUILDFLAG(IS_MAC)
++  // Stead: whether the sidebar may show now (not in tab fullscreen).
++  bool ShouldShowSteadSidebar() const;
++  // Stead: positions the sidebar after the regular layout pass.
++  void LayoutSteadSidebar();
++
++  // Stead GPUI sidebar host; null without --stead-shell and for windows that
++  // are not normal tabbed windows.
++  std::unique_ptr<stead::SteadSidebarHost> stead_sidebar_;
++#endif
++
+   mutable base::WeakPtrFactory<BrowserView> weak_ptr_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_layout_delegate_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_layout_delegate_impl.cc
+--- a/chrome/browser/ui/views/frame/layout/browser_view_layout_delegate_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_layout_delegate_impl.cc
+@@ -53,6 +53,12 @@
+ 
+ BrowserViewLayoutDelegate::TabStripType
+ BrowserViewLayoutDelegateImpl::GetTabStripType() const {
++  // The Stead sidebar presents this window's real TabStripModel. Keep the
++  // stock controls available for windows without a mounted shell.
++  if (browser_view_->GetSteadSidebarWidth() > 0) {
++    return TabStripType::kNone;
++  }
++
+   // Can there be a tabstrip at all right now?
+   if (!browser_view_->ShouldDrawTabStrip()) {
+     return TabStripType::kNone;
+@@ -114,8 +120,18 @@
+       use_browser_bounds = false;
+     }
+ #endif
+-    return params.InLocalCoordinates(
++    auto local_params = params.InLocalCoordinates(
+         use_browser_bounds ? browser_bounds : params.visual_client_area);
++    // Stead: leave the leading edge to the GPUI sidebar. The page, toolbar and
++    // tab strip, and dialogs centered on them, move right by its width. Zero
++    // (no inset) without a mounted sidebar.
++    if (const int stead_width = browser_view_->GetSteadSidebarWidth();
++        stead_width > 0) {
++      local_params.Inset(gfx::Insets::TLBR(8, stead_width, 8, 8));
++      local_params.leading_exclusion = {};
++      local_params.trailing_exclusion = {};
++    }
++    return local_params;
+   }
+ 
+   return BrowserLayoutParams();
+@@ -145,10 +161,16 @@
+ }
+ 
+ bool BrowserViewLayoutDelegateImpl::IsToolbarVisible() const {
++  if (browser_view_->GetSteadSidebarWidth() > 0) {
++    return false;
++  }
+   return browser_view_->IsToolbarVisible();
+ }
+ 
+ bool BrowserViewLayoutDelegateImpl::IsBookmarkBarVisible() const {
++  if (browser_view_->GetSteadSidebarWidth() > 0) {
++    return false;
++  }
+   return browser_view_->IsBookmarkBarVisible();
+ }
+ 
+@@ -164,6 +186,9 @@
+ }
+ 
+ bool BrowserViewLayoutDelegateImpl::IsContentsSeparatorEnabled() const {
++  if (browser_view_->GetSteadSidebarWidth() > 0) {
++    return false;
++  }
+   // Web app windows manage their own separator.
+   // TODO(crbug.com/40102629): Make PWAs set the visibility of the ToolbarView
+   // based on whether it is visible instead of setting the height to 0px. This
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -1227,7 +1227,8 @@
+   // the required top padding.
+   const auto& separator_info = layout_data_->separator_info;
+   views().multi_contents_view->SetShouldShowTopSeparator(
+-      separator_info.multi_contents_separator);
++      separator_info.multi_contents_separator &&
++      delegate().IsContentsSeparatorEnabled());
+ 
+   // Updating the top, left and right insets for contents container view when
+   // in split view. This is dependent on a number of other browser states.
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -2541,10 +2541,24 @@
+ 
+   DCHECK(GetWidget());
+ 
++  views::BubbleAnchor anchor(this);
++  gfx::Rect anchor_rect;
++#if BUILDFLAG(IS_MAC)
++  if (browser_) {
++    auto* window = BrowserView::GetBrowserViewForBrowser(browser_);
++    if (window && window->GetSteadSidebarWidth() > 8) {
++      // The GPUI site controls button occupies the right end of the address
++      // field. Never position this bubble using an invisible toolbar view.
++      anchor = views::BubbleAnchor();
++      anchor_rect = gfx::Rect(window->GetSteadSidebarWidth() - 37, 50, 23, 24);
++      views::View::ConvertRectToScreen(window, &anchor_rect);
++    }
++  }
++#endif
+   std::unique_ptr<PageInfoBubbleSpecification> specification =
+-      PageInfoBubbleSpecification::Builder(views::BubbleAnchor(this),
+-                                           GetWidget()->GetNativeWindow(),
++      PageInfoBubbleSpecification::Builder(anchor, GetWidget()->GetNativeWindow(),
+                                            contents, entry->GetVirtualURL())
++          .AddAnchorRect(anchor_rect)
+           .AddInitializedCallback(
+               GetPageInfoDialogCreatedCallbackForTesting()
+                   ? std::move(GetPageInfoDialogCreatedCallbackForTesting())

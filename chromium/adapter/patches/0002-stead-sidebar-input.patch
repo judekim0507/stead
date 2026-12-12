@@ -1,0 +1,36 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4773,6 +4773,20 @@
+   views::View::ConvertPointToTarget(parent(), this,
+                                     &point_in_browser_view_coords);
+ 
++#if BUILDFLAG(IS_MAC)
++  // Keep the sidebar interactive and leave the caption above it draggable.
++  if (stead_sidebar_ && GetSteadSidebarWidth() > 0) {
++    const gfx::Rect sidebar = stead_sidebar_->bounds();
++    if (sidebar.Contains(point_in_browser_view_coords)) {
++      return HTCLIENT;
++    }
++    if (gfx::Rect(sidebar.x(), 0, sidebar.width(), sidebar.y())
++            .Contains(point_in_browser_view_coords)) {
++      return HTNOWHERE;
++    }
++  }
++#endif
++
+   // Check if the point is in the web_app_frame_toolbar_. Because this toolbar
+   // can entirely be within the window controls overlay area, this check needs
+   // to be done before the window controls overlay area check below.
+--- a/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
++++ b/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
+@@ -331,6 +331,10 @@
+     return;
+   }
+ 
++  // Switching HTML fullscreen inside an already fullscreen browser changes
++  // the space reserved for the sidebar without resizing the NSWindow.
++  browser_view_->InvalidateLayout();
++
+   if (is_content_fullscreen) {
+     // When in content fullscreen the overlay widget is not displayed. Move all
+     // the child widgets from the overlay widget to the browser widget. This is

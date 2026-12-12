@@ -1,0 +1,1073 @@
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+@@ -12,6 +12,7 @@
+ #include "chrome/browser/glic/public/glic_enabling.h"
+ #include "chrome/browser/profiles/profile.h"
+ #import "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.h"
++#import "chrome/browser/ui/cocoa/history_overlay_controller.h"
+ #include "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiping_control.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/tabs/inactive_window_mouse_event_controller.h"
+@@ -24,6 +25,9 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/favicon_status.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/preloading.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+@@ -34,6 +38,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "services/service_manager/public/cpp/interface_provider.h"
++#include "ui/gfx/image/image.h"
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
+ 
+ @interface ChromeRenderWidgetHostViewMacDelegate () <HistorySwiperDelegate>
+@@ -199,6 +204,48 @@
+   }
+ }
+ 
++- (NSArray<HistoryOverlayEntry*>*)historyEntriesInDirection:
++    (history_swiper::NavigationDirection)direction {
++  content::WebContents* webContents = self.webContents;
++  if (!webContents) {
++    return @[];
++  }
++  // At most a dozen pages, nearest first.
++  constexpr int kMaxEntries = 12;
++  content::NavigationController& controller = webContents->GetController();
++  int step = direction == history_swiper::kForwards ? 1 : -1;
++  NSMutableArray<HistoryOverlayEntry*>* entries = [NSMutableArray array];
++  for (int i = 1; i <= kMaxEntries && controller.CanGoToOffset(step * i);
++       ++i) {
++    content::NavigationEntry* entry = controller.GetEntryAtOffset(step * i);
++    if (!entry) {
++      break;
++    }
++    HistoryOverlayEntry* item = [[HistoryOverlayEntry alloc] init];
++    item.title = base::SysUTF16ToNSString(entry->GetTitleForDisplay());
++    const content::FaviconStatus& favicon = entry->GetFavicon();
++    if (favicon.valid && !favicon.image.IsEmpty()) {
++      item.icon = favicon.image.ToNSImage();
++    }
++    [entries addObject:item];
++  }
++  return entries;
++}
++
++- (void)navigateInDirection:(history_swiper::NavigationDirection)direction
++                      steps:(int)steps
++                   onWindow:(NSWindow*)window {
++  content::WebContents* webContents = self.webContents;
++  if (!webContents) {
++    return;
++  }
++  int offset = direction == history_swiper::kForwards ? steps : -steps;
++  content::NavigationController& controller = webContents->GetController();
++  if (controller.CanGoToOffset(offset)) {
++    controller.GoToOffset(offset);
++  }
++}
++
+ - (void)backwardsSwipeNavigationLikely {
+   content::WebContents* webContents = self.webContents;
+   if (!webContents) {
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.h
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.h
+@@ -51,6 +51,8 @@
+ 
+ }  // namespace history_swiper
+ 
++@class HistoryOverlayEntry;
++
+ @protocol HistorySwiperDelegate
+ // Return NO from this method if the view/render_widget_host should not
+ // allow history swiping.
+@@ -67,6 +69,15 @@
+ // swipe.
+ - (void)backwardsSwipeNavigationLikely;
+ 
++@optional
++// Stead: the pages a held swipe's menu lists, nearest first, and going
++// straight to one of them, |steps| pages away.
++- (NSArray<HistoryOverlayEntry*>*)historyEntriesInDirection:
++    (history_swiper::NavigationDirection)direction;
++- (void)navigateInDirection:(history_swiper::NavigationDirection)direction
++                      steps:(int)steps
++                   onWindow:(NSWindow*)window;
++
+ @end
+ 
+ // History swiping is the feature wherein a horizontal 2-finger swipe of of a
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.mm
+@@ -19,6 +19,10 @@
+ // navigation.
+ constexpr CGFloat kHistorySwipeThreshold = 0.08;
+ 
++// Stead: how long a swipe is held past the threshold before it opens the
++// menu of the tab's history.
++constexpr NSTimeInterval kHistoryMenuHoldSeconds = 0.45;
++
+ // The horizontal distance required for this class to start consuming events,
+ // which stops the events from reaching the renderer.
+ constexpr CGFloat kConsumeEventThreshold = 0.01;
+@@ -153,6 +157,14 @@
+   // What state the gesture recognition is in.
+   history_swiper::RecognitionState _recognitionState;
+ 
++  // --- Held swipe menu ---
++
++  // Opens the menu once a swipe has been held past the threshold.
++  NSTimer* __strong _holdTimer;
++
++  // Where the fingers were when the menu opened.
++  NSPoint _menuAnchor;
++
+   // --- Magic Mouse processing ---
+ 
+   // Cumulative scroll delta since scroll gesture start. Only valid during
+@@ -266,7 +278,19 @@
+     return;
+   }
+ 
+-  if (_historyOverlay) {
++  if (_historyOverlay.showingMenu) {
++    // Open the page under the highlight, unless pulled back to cancel.
++    NSInteger selection = _historyOverlay.menuSelection;
++    if (selection == 0) {
++      [self navigateBrowserInDirection:_historySwipeDirection];
++    } else if (selection > 0) {
++      [_delegate navigateInDirection:_historySwipeDirection
++                               steps:static_cast<int>(selection) + 1
++                            onWindow:_historyOverlay.view.window];
++    }
++    [self removeHistoryOverlay];
++    _recognitionState = history_swiper::kCompleted;
++  } else if (_historyOverlay) {
+     BOOL finished = [self updateProgressBar];
+ 
+     // If the gesture was completed, perform a navigation.
+@@ -294,8 +318,10 @@
+ 
+   [self updateCurrentPointFromTouchEvent:event];
+ 
+-  // Consider cancelling the history swipe gesture.
+-  if ([self shouldCancelHorizontalSwipeWithCurrentPoint:_touchCurrentPoint
++  // Consider cancelling the history swipe gesture. Once the menu is open,
++  // moving up and down picks a page instead.
++  if (!_historyOverlay.showingMenu &&
++      [self shouldCancelHorizontalSwipeWithCurrentPoint:_touchCurrentPoint
+                                              startPoint:_touchStartPoint]) {
+     [self cancelHistorySwipe];
+     return NO;
+@@ -321,7 +347,9 @@
+     }
+   }
+ 
+-  if (_historyOverlay) {
++  if (_historyOverlay.showingMenu) {
++    [self updateHistoryMenu];
++  } else if (_historyOverlay) {
+     [self updateProgressBar];
+   }
+   return YES;
+@@ -358,10 +386,59 @@
+ }
+ 
+ - (void)removeHistoryOverlay {
++  [_holdTimer invalidate];
++  _holdTimer = nil;
+   [_historyOverlay dismiss];
+   _historyOverlay = nil;
+ }
+ 
++// Held past the threshold, the swipe opens the menu of the tab's history.
++- (void)holdForHistoryMenu:(BOOL)armed {
++  if (!armed || !_receivingTouchEvents) {
++    [_holdTimer invalidate];
++    _holdTimer = nil;
++    return;
++  }
++  if (_holdTimer || _historyOverlay.showingMenu ||
++      ![static_cast<id>(_delegate)
++           respondsToSelector:@selector(historyEntriesInDirection:)]) {
++    return;
++  }
++  __weak HistorySwiper* weakSelf = self;
++  _holdTimer = [NSTimer scheduledTimerWithTimeInterval:kHistoryMenuHoldSeconds
++                                               repeats:NO
++                                                 block:^(NSTimer* timer) {
++                                                   [weakSelf openHistoryMenu];
++                                                 }];
++}
++
++- (void)openHistoryMenu {
++  _holdTimer = nil;
++  if (!_historyOverlay || !_receivingTouchEvents ||
++      _recognitionState != history_swiper::kTracking) {
++    return;
++  }
++  NSArray<HistoryOverlayEntry*>* entries =
++      [_delegate historyEntriesInDirection:_historySwipeDirection];
++  if (!entries.count) {
++    return;
++  }
++  _menuAnchor = _touchCurrentPoint;
++  [_historyOverlay showMenuWithEntries:entries];
++}
++
++// The fingers' travel since the menu opened: x toward the page's middle,
++// following the swipe's direction setting; y up.
++- (void)updateHistoryMenu {
++  CGFloat inward = _historySwipeDirection == history_swiper::kBackwards ? -1 : 1;
++  if (_historySwipeDirectionInverted) {
++    inward *= -1;
++  }
++  [_historyOverlay
++      setMenuTravel:NSMakePoint((_touchCurrentPoint.x - _menuAnchor.x) * inward,
++                                _touchCurrentPoint.y - _menuAnchor.y)];
++}
++
+ // Returns whether the progress bar has been 100% filled.
+ - (BOOL)updateProgressBar {
+   NSPoint currentPoint = _touchCurrentPoint;
+@@ -389,6 +466,7 @@
+   progress = std::clamp(progress, 0.0, 1.0);
+ 
+   [_historyOverlay setProgress:progress finished:finished];
++  [self holdForHistoryMenu:finished];
+ 
+   return finished;
+ }
+--- a/chrome/browser/ui/cocoa/history_overlay_controller.h
++++ b/chrome/browser/ui/cocoa/history_overlay_controller.h
+@@ -7,10 +7,15 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ 
+-@class HistoryOverlayView;
+-
+ enum HistoryOverlayMode { kHistoryOverlayModeBack, kHistoryOverlayModeForward };
+ 
++// One page of the tab's history, for the menu a held swipe opens.
++@interface HistoryOverlayEntry : NSObject
++@property(nonatomic, copy) NSString* title;
++// Nil draws a placeholder.
++@property(nonatomic, strong) NSImage* icon;
++@end
++
+ // The HistoryOverlayController manages a view that is inserted atop the web
+ // contents to provide visual feedback when the user is performing history
+ // navigation gestures.
+@@ -28,6 +33,20 @@
+ // Finished indicates whether the gesture has reached maximum progress.
+ - (void)setProgress:(CGFloat)gestureAmount finished:(BOOL)finished;
+ 
++// Whether the menu of history entries is open.
++@property(nonatomic, readonly) BOOL showingMenu;
++
++// Opens the menu of |entries|, nearest first, out of the armed button.
++- (void)showMenuWithEntries:(NSArray<HistoryOverlayEntry*>*)entries;
++
++// Moves through the open menu. |travel| is the fingers' movement since it
++// opened, as fractions of the trackpad: x toward the page's middle, y up.
++- (void)setMenuTravel:(NSPoint)travel;
++
++// The entry letting go would open, 0 for the nearest; -1 when letting go
++// cancels.
++@property(nonatomic, readonly) NSInteger menuSelection;
++
+ // Fades the shield out and removes it from the view hierarchy.
+ - (void)dismiss;
+ 
+--- a/chrome/browser/ui/cocoa/history_overlay_controller.mm
++++ b/chrome/browser/ui/cocoa/history_overlay_controller.mm
+@@ -6,98 +6,226 @@
+ 
+ #import <QuartzCore/QuartzCore.h>
+ 
++#include <algorithm>
+ #include <cmath>
++#include <initializer_list>
+ 
+-#include "base/apple/scoped_cftyperef.h"
+ #include "base/check.h"
+-#include "chrome/grit/theme_resources.h"
+-#include "ui/base/resource/resource_bundle.h"
+-#include "ui/base/ui_base_features.h"
+-#include "ui/gfx/image/image.h"
+ 
+-// Constants ///////////////////////////////////////////////////////////////////
++// Stead: the swipe indicator is a glass button that slides out of the page's
++// edge with the fingers. It stays faint until letting go would navigate; past
++// that point it springs larger, further in and brighter, with a haptic tick.
++// Held there, it opens into a menu of the tab's history: the fingers move up
++// and down through it like a picker, the list sliding under a highlight that
++// stays put, with a tick at each page. Letting go opens the page under the
++// highlight; pulling back toward the edge cancels.
++
++namespace {
++
++// The button's diameter before and after the threshold.
++constexpr CGFloat kDiameter = 60;
++constexpr CGFloat kArmedScale = 68.0 / 60.0;
++
++// Where its centre sits, measured in from the page's edge: half hidden as the
++// swipe begins, all the way out early in the swipe, still following the
++// fingers up to the threshold, and armed, further in.
++constexpr CGFloat kStartInset = 0;
++constexpr CGFloat kOutInset = kDiameter / 2 + 2;
++constexpr CGFloat kOutProgress = 0.35;
++constexpr CGFloat kThresholdInset = kOutInset + 10;
++constexpr CGFloat kArmedInset = 58;
++
++// The chevron, in points from the button's centre.
++constexpr CGFloat kChevronHalfHeight = 8.5;
++constexpr CGFloat kChevronWidth = 8;
++constexpr CGFloat kChevronLineWidth = 2.4;
++constexpr CGFloat kArmedChevronLineWidth = 2.9;
++
++// The menu: rows in a glass panel whose corners stay concentric with the
++// highlight's.
++constexpr CGFloat kRowHeight = 32;
++constexpr CGFloat kPanelPadding = 6;
++constexpr CGFloat kRowRadius = 10;
++constexpr CGFloat kPanelRadius = kRowRadius + kPanelPadding;
++constexpr CGFloat kPanelInset = 12;
++constexpr CGFloat kIconSize = 16;
++constexpr CGFloat kIconLeft = 10;
++constexpr CGFloat kTitleGap = 9;
++constexpr CGFloat kTitleRight = 14;
++constexpr CGFloat kPanelMinWidth = 168;
++constexpr CGFloat kPanelMaxWidth = 300;
++constexpr CGFloat kFontSize = 13;
++
++// Finger travel: a row per this much of the trackpad's height, and sideways,
++// this many points per trackpad width, rubber-banded.
++constexpr CGFloat kRowTravel = 0.05;
++constexpr CGFloat kSideTravel = 320;
++constexpr CGFloat kSideGive = 28;
++// Pulling back this far toward the edge cancels.
++constexpr CGFloat kCancelTravel = 36;
++// Between rows, the list gives with the fingers and the highlight a little
++// less: a touch of parallax.
++constexpr CGFloat kListGive = 0.35;
++constexpr CGFloat kHighlightGive = 0.1;
+ 
+-// The radius of the circle drawn in the shield.
+-const CGFloat kShieldRadius = 70;
++constexpr CFTimeInterval kMaxStep = 1.0 / 30;
+ 
+-// The diameter of the circle and the width of its bounding box.
+-const CGFloat kShieldWidth = kShieldRadius * 2;
++CGFloat Clamp01(CGFloat x) {
++  return std::clamp(x, static_cast<CGFloat>(0), static_cast<CGFloat>(1));
++}
++
++CGFloat Lerp(CGFloat a, CGFloat b, CGFloat t) {
++  return a + (b - a) * t;
++}
++
++NSRect LerpRect(NSRect a, NSRect b, CGFloat t) {
++  return NSMakeRect(Lerp(NSMinX(a), NSMinX(b), t), Lerp(NSMinY(a), NSMinY(b), t),
++                    Lerp(NSWidth(a), NSWidth(b), t),
++                    Lerp(NSHeight(a), NSHeight(b), t));
++}
++
++// Gives less the further it is pulled, approaching `limit`.
++CGFloat RubberBand(CGFloat x, CGFloat limit) {
++  CGFloat give = limit * (1 - 1 / (std::abs(x) / limit + 1));
++  return std::copysign(give, x);
++}
++
++// A damped spring toward `target`, stepped once a frame.
++struct Spring {
++  CGFloat value = 0;
++  CGFloat velocity = 0;
++  CGFloat target = 0;
++  CGFloat omega = 30;
++  CGFloat zeta = 1;
++
++  void Snap(CGFloat v) {
++    value = target = v;
++    velocity = 0;
++  }
+ 
+-// The height of the shield.
+-const CGFloat kShieldHeight = 140;
++  // Whether it is still moving.
++  bool Step(CGFloat dt) {
++    if (value == target && velocity == 0) {
++      return false;
++    }
++    int steps = std::max(1, static_cast<int>(std::ceil(dt * 480)));
++    CGFloat h = dt / steps;
++    for (int i = 0; i < steps; ++i) {
++      CGFloat accel =
++          -omega * omega * (value - target) - 2 * zeta * omega * velocity;
++      velocity += accel * h;
++      value += velocity * h;
++    }
++    if (std::abs(value - target) < 1e-4 && std::abs(velocity) < 1e-3) {
++      Snap(target);
++      return false;
++    }
++    return true;
++  }
++};
+ 
+-// Additional height that is added to kShieldHeight when the gesture is
+-// considered complete.
+-const CGFloat kShieldHeightCompletionAdjust = 10;
++void Tick(NSHapticFeedbackPattern pattern) {
++  [NSHapticFeedbackManager.defaultPerformer
++      performFeedbackPattern:pattern
++             performanceTime:NSHapticFeedbackPerformanceTimeNow];
++}
+ 
+-// HistoryOverlayView //////////////////////////////////////////////////////////
++}  // namespace
+ 
+-// The content view that draws the semicircle and the arrow.
+-@interface HistoryOverlayView : NSView
+-@property(nonatomic) CGFloat shieldAlpha;
+-- (instancetype)initWithMode:(HistoryOverlayMode)mode image:(NSImage*)image;
++@implementation HistoryOverlayEntry
++@synthesize title = _title;
++@synthesize icon = _icon;
+ @end
+ 
+-@implementation HistoryOverlayView {
+-  HistoryOverlayMode _mode;
+-  CAShapeLayer* __strong _shapeLayer;
++// Top-down, like the page.
++@interface HistoryOverlayFlippedView : NSView
++@end
++
++@implementation HistoryOverlayFlippedView
++- (BOOL)isFlipped {
++  return YES;
+ }
++@end
+ 
+-@synthesize shieldAlpha = _shieldAlpha;
++// Fills the page and clips to it, so the button emerges from the page's edge.
++// Never takes the pointer.
++@interface HistoryOverlayView : HistoryOverlayFlippedView
++// Called when the page is hidden or leaves the window.
++@property(nonatomic, copy) void (^onPageGone)(void);
++@end
+ 
+-- (instancetype)initWithMode:(HistoryOverlayMode)mode image:(NSImage*)image {
+-  NSRect frame = NSMakeRect(0, 0, kShieldWidth, kShieldHeight);
+-  if ((self = [super initWithFrame:frame])) {
+-    _mode = mode;
+-    _shieldAlpha = 1.0;  // CAShapeLayer's fillColor defaults to opaque black.
++@implementation HistoryOverlayView
++@synthesize onPageGone = _onPageGone;
+ 
+-    // A layer-hosting view.
+-    _shapeLayer = [[CAShapeLayer alloc] init];
+-    self.layer = _shapeLayer;
+-    self.wantsLayer = YES;
+-
+-    // If going backward, the arrow needs to be in the right half of the circle,
+-    // so offset the X position.
+-    CGFloat offset = _mode == kHistoryOverlayModeBack ? kShieldRadius : 0;
+-    NSRect arrowRect = NSMakeRect(offset, 0, kShieldRadius, kShieldHeight);
+-    arrowRect = NSInsetRect(arrowRect, 10, 0);  // Give a little padding.
+-
+-    NSImageView* imageView = [[NSImageView alloc] initWithFrame:arrowRect];
+-    imageView.image = image;
+-    imageView.autoresizingMask = NSViewMinYMargin | NSViewMaxYMargin;
+-    [self addSubview:imageView];
+-  }
+-  return self;
++- (NSView*)hitTest:(NSPoint)point {
++  return nil;
+ }
+ 
+-- (void)setFrameSize:(CGSize)newSize {
+-  NSSize oldSize = self.frame.size;
+-  [super setFrameSize:newSize];
+-
+-  if (!_shapeLayer.path || !NSEqualSizes(oldSize, newSize)) {
+-    base::apple::ScopedCFTypeRef<CGMutablePathRef> oval(CGPathCreateMutable());
+-    CGRect ovalRect = CGRectMake(0, 0, newSize.width, newSize.height);
+-    CGPathAddEllipseInRect(oval.get(), nullptr, ovalRect);
+-    _shapeLayer.path = oval.get();
+-  }
++- (void)viewDidHide {
++  [super viewDidHide];
++  [self pageGone];
+ }
+ 
+-- (void)setShieldAlpha:(CGFloat)shieldAlpha {
+-  if (shieldAlpha != _shieldAlpha) {
+-    _shieldAlpha = shieldAlpha;
+-    base::apple::ScopedCFTypeRef<CGColorRef> fillColor(
+-        CGColorCreateGenericGray(0, shieldAlpha));
+-    _shapeLayer.fillColor = fillColor.get();
++- (void)viewWillMoveToWindow:(NSWindow*)window {
++  [super viewWillMoveToWindow:window];
++  if (!window) {
++    [self pageGone];
+   }
+ }
+ 
++- (void)pageGone {
++  void (^gone)(void) = _onPageGone;
++  _onPageGone = nil;
++  if (gone) {
++    // Not mid-way through AppKit's own hierarchy change.
++    dispatch_async(dispatch_get_main_queue(), gone);
++  }
++}
+ @end
+ 
+ // HistoryOverlayController ////////////////////////////////////////////////////
+ 
+ @implementation HistoryOverlayController {
+   HistoryOverlayMode _mode;
+-  HistoryOverlayView* __strong _contentView;
++
++  // The glass, morphing from the button to the menu's panel, and what is
++  // drawn in it.
++  NSView* __strong _glass;
++  NSView* __strong _content;
++  CAShapeLayer* __strong _chevron;
++  NSView* __strong _menuView;
++  NSView* __strong _highlight;
++  CGColorRef _label;
++
++  // The swipe, before the menu opens.
++  CGFloat _progress;
++  CGFloat _trackInset;
++  BOOL _armed;
++
++  // The menu.
++  NSArray<HistoryOverlayEntry*>* __strong _entries;
++  NSSize _panelSize;
++  BOOL _menu;
++  NSPoint _travel;
++  CGFloat _give;
++  NSInteger _selection;
++  BOOL _cancelled;
++
++  BOOL _dismissing;
++  BOOL _armedAtDismiss;
++  // The page's bounds when dismissed: navigating may resize it.
++  NSRect _dismissBounds;
++
++  // 0 to 1: armed, opened into the menu, cancelled, gone.
++  Spring _arm;
++  Spring _morph;
++  Spring _cancel;
++  Spring _exit;
++  // The selected row, gliding between rows.
++  Spring _row;
++
++  id __strong _clock;
++  CFTimeInterval _lastTick;
+ }
+ 
+ - (instancetype)initForMode:(HistoryOverlayMode)mode {
+@@ -105,74 +233,436 @@
+     _mode = mode;
+     DCHECK(mode == kHistoryOverlayModeBack ||
+            mode == kHistoryOverlayModeForward);
++    // Arming pops with a little overshoot; the rest settle without one.
++    _arm.omega = 32;
++    _arm.zeta = 0.62;
++    _morph.omega = 24;
++    _morph.zeta = 0.86;
++    _row.omega = 36;
++    _row.zeta = 0.8;
++    _cancel.omega = 30;
++    _exit.omega = 26;
+   }
+   return self;
+ }
+ 
++- (void)dealloc {
++  [self stopClock];
++  if (_label) {
++    CGColorRelease(_label);
++  }
++}
++
++- (BOOL)showingMenu {
++  return _menu;
++}
++
++- (NSInteger)menuSelection {
++  return _menu && !_cancelled ? _selection : -1;
++}
++
+ - (void)loadView {
+-  int resourceId = 0;
+-  if (features::IsRoundedIconsEnabled()) {
+-    resourceId = (_mode == kHistoryOverlayModeBack) ? IDR_ARROW_BACKWARD
+-                                                    : IDR_ARROW_FORWARD;
+-  } else {
+-    resourceId =
+-        (_mode == kHistoryOverlayModeBack) ? IDR_SWIPE_BACK : IDR_SWIPE_FORWARD;
++  HistoryOverlayView* view = [[HistoryOverlayView alloc] init];
++  view.wantsLayer = YES;
++  view.layer.masksToBounds = YES;
++  view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
++
++  _content = [[HistoryOverlayFlippedView alloc] init];
++  _content.wantsLayer = YES;
++  _content.layer.masksToBounds = YES;
++
++  // Liquid glass where there is any, as in the sidebar; a blurred material
++  // before macOS 26.
++  if (@available(macOS 26.0, *)) {
++    NSGlassEffectView* glass = [[NSGlassEffectView alloc] init];
++    glass.style = NSGlassEffectViewStyleRegular;
++    glass.contentView = _content;
++    _glass = glass;
++  } else {
++    NSVisualEffectView* blur = [[NSVisualEffectView alloc] init];
++    blur.material = NSVisualEffectMaterialHUDWindow;
++    blur.blendingMode = NSVisualEffectBlendingModeWithinWindow;
++    blur.state = NSVisualEffectStateActive;
++    blur.wantsLayer = YES;
++    blur.layer.masksToBounds = YES;
++    [blur addSubview:_content];
++    _glass = blur;
++  }
++  _glass.alphaValue = 0;
++  [view addSubview:_glass];
++
++  // Pointing back for back, forward for forward, a touch off centre so it
++  // reads as centred.
++  CGFloat direction = _mode == kHistoryOverlayModeBack ? 1 : -1;
++  CGFloat cx = kDiameter / 2 - direction * 0.75;
++  CGFloat cy = kDiameter / 2;
++  CGMutablePathRef chevron = CGPathCreateMutable();
++  CGPathMoveToPoint(chevron, nullptr, cx + direction * kChevronWidth / 2,
++                    cy - kChevronHalfHeight);
++  CGPathAddLineToPoint(chevron, nullptr, cx - direction * kChevronWidth / 2,
++                       cy);
++  CGPathAddLineToPoint(chevron, nullptr, cx + direction * kChevronWidth / 2,
++                       cy + kChevronHalfHeight);
++  _chevron = [CAShapeLayer layer];
++  _chevron.bounds = CGRectMake(0, 0, kDiameter, kDiameter);
++  _chevron.path = chevron;
++  CGPathRelease(chevron);
++  _chevron.fillColor = nil;
++  _chevron.lineCap = kCALineCapRound;
++  _chevron.lineJoin = kCALineJoinRound;
++  [_content.layer addSublayer:_chevron];
++
++  self.view = view;
++}
++
++// Glass corners: its own on macOS 26, a mask before.
++- (void)setGlassRadius:(CGFloat)radius {
++  if (@available(macOS 26.0, *)) {
++    static_cast<NSGlassEffectView*>(_glass).cornerRadius = radius;
++  } else {
++    _glass.layer.cornerRadius = radius;
+   }
++  _content.layer.cornerRadius = radius;
++}
+ 
+-  const gfx::Image& image =
+-      ui::ResourceBundle::GetSharedInstance().GetNativeImageNamed(resourceId);
+-  _contentView = [[HistoryOverlayView alloc] initWithMode:_mode
+-                                                    image:image.ToNSImage()];
+-  self.view = _contentView;
++// The page's foreground colour, in its appearance.
++- (CGColorRef)labelColor {
++  if (!_label) {
++    __block CGColorRef color = nullptr;
++    [self.view.effectiveAppearance performAsCurrentDrawingAppearance:^{
++      color = CGColorRetain(NSColor.labelColor.CGColor);
++    }];
++    _label = color;
++  }
++  return _label;
++}
++
++// Clock ///////////////////////////////////////////////////////////////////////
++
++- (void)startClock {
++  if (_clock) {
++    return;
++  }
++  _lastTick = CACurrentMediaTime();
++  if (@available(macOS 14.0, *)) {
++    CADisplayLink* link = [self.view displayLinkWithTarget:self
++                                                  selector:@selector(tick:)];
++    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
++    _clock = link;
++  } else {
++    NSTimer* timer = [NSTimer timerWithTimeInterval:1.0 / 120
++                                             target:self
++                                           selector:@selector(tick:)
++                                           userInfo:nil
++                                            repeats:YES];
++    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
++    _clock = timer;
++  }
++}
++
++- (void)stopClock {
++  [_clock invalidate];
++  _clock = nil;
++}
++
++- (void)tick:(id)sender {
++  CFTimeInterval now = CACurrentMediaTime();
++  CGFloat dt = std::min(now - _lastTick, kMaxStep);
++  _lastTick = now;
++  bool moving = false;
++  for (Spring* spring : {&_arm, &_morph, &_cancel, &_exit, &_row}) {
++    moving |= spring->Step(dt);
++  }
++  [self layout];
++  if (moving) {
++    return;
++  }
++  [self stopClock];
++  if (_dismissing) {
++    [self removeNow];
++  }
++}
++
++// Layout //////////////////////////////////////////////////////////////////////
++
++- (void)layout {
++  NSView* view = self.view;
++  if (!view.superview) {
++    return;
++  }
++  [CATransaction begin];
++  [CATransaction setDisableActions:YES];
++
++  NSRect bounds = _dismissing ? _dismissBounds : view.bounds;
++  BOOL back = _mode == kHistoryOverlayModeBack;
++  CGFloat inward = back ? 1 : -1;
++  CGFloat edge = back ? NSMinX(bounds) : NSMaxX(bounds);
++  CGFloat midY = NSMidY(bounds);
++  CGFloat arm = _arm.value;
++  CGFloat morph = Clamp01(_morph.value);
++  CGFloat exit = Clamp01(_exit.value);
++
++  // The button: armed, larger and further in. Let go armed, it swells into
++  // the navigation; otherwise it slides back out the way it came.
++  CGFloat scale = 1 + (kArmedScale - 1) * arm;
++  CGFloat inset = _trackInset + (kArmedInset - kThresholdInset) * arm;
++  if (_dismissing && !_menu) {
++    if (_armedAtDismiss) {
++      scale *= 1 + 0.12 * exit;
++    } else {
++      inset = Lerp(inset, -kDiameter / 2, exit);
++    }
++  }
++  CGFloat d = kDiameter * scale;
++  NSRect circle =
++      NSMakeRect(edge + inward * inset - d / 2, midY - d / 2, d, d);
++
++  // The panel: the selected row's centre at the button's, the list giving
++  // a little with the fingers between rows and sideways.
++  NSRect panel = circle;
++  CGFloat highlightY = 0;
++  if (_entries.count) {
++    CGFloat side = RubberBand(_travel.x * kSideTravel, kSideGive);
++    if (_dismissing && _cancelled) {
++      side -= kSideGive * exit;
++    }
++    CGFloat x = back ? NSMinX(bounds) + kPanelInset
++                     : NSMaxX(bounds) - kPanelInset - _panelSize.width;
++    x += inward * side;
++    CGFloat count = _entries.count;
++    CGFloat rowCentre =
++        kPanelPadding + (count - 1 - _row.value) * kRowHeight + kRowHeight / 2;
++    // Fingers up: the list comes down.
++    CGFloat y = midY - rowCentre + _give * kRowHeight * kListGive;
++    panel = NSMakeRect(x, y, _panelSize.width, _panelSize.height);
++    // ...while the highlight stays nearly where it is, in the panel's terms.
++    highlightY = midY - kRowHeight / 2 - _give * kRowHeight * kHighlightGive -
++                 NSMinY(panel);
++  }
++
++  NSRect glass = LerpRect(circle, panel, morph);
++  _glass.frame = glass;
++  _content.frame = _glass.bounds;
++  [self setGlassRadius:Lerp(d / 2, kPanelRadius, morph)];
++
++  // Faint as it emerges, then fully there; gone as it leaves.
++  CGFloat shown = _menu ? 1 : std::min(static_cast<CGFloat>(1), _progress * 8);
++  _glass.alphaValue = shown * (1 - exit);
++
++  // The chevron: centred in the button, brighter and bolder armed, giving
++  // way to the menu.
++  _chevron.position = CGPointMake(NSMidX(circle) - NSMinX(glass),
++                                  NSMidY(circle) - NSMinY(glass));
++  _chevron.transform = CATransform3DMakeScale(scale, scale, 1);
++  _chevron.lineWidth = Lerp(kChevronLineWidth, kArmedChevronLineWidth,
++                            Clamp01(arm)) /
++                       scale;
++  CGColorRef stroke =
++      CGColorCreateCopyWithAlpha([self labelColor], Lerp(0.5, 1, Clamp01(arm)));
++  _chevron.strokeColor = stroke;
++  CGColorRelease(stroke);
++  _chevron.opacity = Clamp01(1 - morph * 2.5);
++
++  if (_menuView) {
++    _menuView.frame = NSOffsetRect(
++        NSMakeRect(0, 0, _panelSize.width, _panelSize.height),
++        NSMinX(panel) - NSMinX(glass), NSMinY(panel) - NSMinY(glass));
++    CGFloat cancel = Clamp01(_cancel.value);
++    _menuView.alphaValue = Clamp01((morph - 0.35) / 0.65) * (1 - 0.45 * cancel);
++    _highlight.frame = NSMakeRect(kPanelPadding, highlightY,
++                                  _panelSize.width - kPanelPadding * 2,
++                                  kRowHeight);
++    _highlight.alphaValue = 1 - cancel;
++  }
++
++  [CATransaction commit];
++}
++
++// Swipe ///////////////////////////////////////////////////////////////////////
++
++- (void)setArmed:(BOOL)armed {
++  if (armed == _armed) {
++    return;
++  }
++  _armed = armed;
++  // Past the point of no return: letting go now navigates.
++  if (armed) {
++    Tick(NSHapticFeedbackPatternLevelChange);
++  }
++  if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
++    _arm.Snap(armed ? 1 : 0);
++  } else {
++    _arm.target = armed ? 1 : 0;
++  }
++  [self startClock];
+ }
+ 
+ - (void)setProgress:(CGFloat)gestureAmount finished:(BOOL)finished {
+   DCHECK(self.view.superview);
+-  NSRect parentFrame = self.view.superview.frame;
+-  // When tracking the gesture, the height is constant and the alpha value
+-  // changes from [0.25, 0.65].
+-  CGFloat height = kShieldHeight;
+-  CGFloat shieldAlpha =
+-      std::min(static_cast<CGFloat>(0.65),
+-               std::max(gestureAmount, static_cast<CGFloat>(0.25)));
+-
+-  // When the gesture is very likely to be completed (90% in this case), grow
+-  // the semicircle's height and lock the alpha to 0.75.
+-  if (finished) {
+-    height += kShieldHeightCompletionAdjust;
+-    shieldAlpha = 0.75;
+-  }
+-
+-  // Compute the new position based on the progress.
+-  NSRect frame = self.view.frame;
+-  frame.size.height = height;
+-  frame.origin.y = (NSHeight(parentFrame) / 2) - (height / 2);
+-
+-  CGFloat width = std::min(kShieldRadius * gestureAmount, kShieldRadius);
+-  if (_mode == kHistoryOverlayModeForward) {
+-    frame.origin.x = NSMaxX(parentFrame) - width;
+-  } else if (_mode == kHistoryOverlayModeBack) {
+-    frame.origin.x = NSMinX(parentFrame) - kShieldWidth + width;
++  if (_menu || _dismissing) {
++    return;
++  }
++  _progress = Clamp01(gestureAmount);
++  // Out quickly, decelerating, then on with the fingers to the threshold.
++  if (_progress < kOutProgress) {
++    CGFloat t = _progress / kOutProgress;
++    _trackInset = Lerp(kStartInset, kOutInset, 1 - (1 - t) * (1 - t));
++  } else {
++    CGFloat t = (_progress - kOutProgress) / (1 - kOutProgress);
++    _trackInset = Lerp(kOutInset, kThresholdInset, t);
++  }
++  [self setArmed:finished];
++  [self layout];
++}
++
++// Menu ////////////////////////////////////////////////////////////////////////
++
++- (void)showMenuWithEntries:(NSArray<HistoryOverlayEntry*>*)entries {
++  if (_menu || _dismissing || !entries.count || !self.view.superview) {
++    return;
++  }
++  _entries = [entries copy];
++  _menu = YES;
++  _selection = 0;
++  _row.Snap(0);
++
++  NSFont* font = [NSFont systemFontOfSize:kFontSize weight:NSFontWeightMedium];
++  CGFloat titleX = kPanelPadding + kIconLeft + kIconSize + kTitleGap;
++  CGFloat widest = 0;
++  for (HistoryOverlayEntry* entry in _entries) {
++    NSString* title = entry.title ?: @"";
++    widest = std::max(
++        widest, [title sizeWithAttributes:@{NSFontAttributeName : font}].width);
++  }
++  _panelSize = NSMakeSize(
++      std::clamp(std::ceil(titleX + widest + kTitleRight + kPanelPadding),
++                 kPanelMinWidth, kPanelMaxWidth),
++      kPanelPadding * 2 + kRowHeight * _entries.count);
++
++  _menuView = [[HistoryOverlayFlippedView alloc] init];
++  _menuView.wantsLayer = YES;
++  _highlight = [[NSView alloc] init];
++  _highlight.wantsLayer = YES;
++  _highlight.layer.cornerRadius = kRowRadius;
++  CGColorRef wash = CGColorCreateCopyWithAlpha([self labelColor], 0.12);
++  _highlight.layer.backgroundColor = wash;
++  CGColorRelease(wash);
++  [_menuView addSubview:_highlight];
++
++  // Nearest at the bottom, under the button; further back, higher up.
++  NSInteger count = _entries.count;
++  for (NSInteger i = 0; i < count; ++i) {
++    HistoryOverlayEntry* entry = _entries[i];
++    CGFloat top = kPanelPadding + (count - 1 - i) * kRowHeight;
++    NSRect iconRect =
++        NSMakeRect(kPanelPadding + kIconLeft,
++                   top + (kRowHeight - kIconSize) / 2, kIconSize, kIconSize);
++    if (entry.icon) {
++      NSImageView* icon = [NSImageView imageViewWithImage:entry.icon];
++      icon.imageScaling = NSImageScaleProportionallyUpOrDown;
++      icon.frame = iconRect;
++      [_menuView addSubview:icon];
++    } else {
++      NSView* blank = [[NSView alloc] initWithFrame:iconRect];
++      blank.wantsLayer = YES;
++      blank.layer.cornerRadius = 5;
++      CGColorRef fill = CGColorCreateCopyWithAlpha([self labelColor], 0.22);
++      blank.layer.backgroundColor = fill;
++      CGColorRelease(fill);
++      [_menuView addSubview:blank];
++    }
++    NSTextField* title = [NSTextField labelWithString:entry.title ?: @""];
++    title.font = font;
++    title.textColor = [NSColor.labelColor colorWithAlphaComponent:0.9];
++    title.lineBreakMode = NSLineBreakByTruncatingTail;
++    title.maximumNumberOfLines = 1;
++    CGFloat height = std::ceil(title.intrinsicContentSize.height);
++    title.frame =
++        NSMakeRect(titleX, top + (kRowHeight - height) / 2,
++                   _panelSize.width - titleX - kTitleRight - kPanelPadding,
++                   height);
++    [_menuView addSubview:title];
+   }
++  [_content addSubview:_menuView];
+ 
+-  self.view.frame = frame;
+-  _contentView.shieldAlpha = shieldAlpha;
++  Tick(NSHapticFeedbackPatternGeneric);
++  if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
++    _morph.Snap(1);
++  } else {
++    _morph.target = 1;
++  }
++  [self startClock];
++  [self layout];
+ }
+ 
++- (void)setMenuTravel:(NSPoint)travel {
++  if (!_menu || _dismissing) {
++    return;
++  }
++  _travel = travel;
++  NSInteger last = static_cast<NSInteger>(_entries.count) - 1;
++  CGFloat rows = travel.y / kRowTravel;
++  NSInteger selection =
++      std::clamp(static_cast<NSInteger>(std::lround(rows)),
++                 static_cast<NSInteger>(0), last);
++  // Past either end the list only gives, harder the further it is pulled.
++  _give = RubberBand(rows - selection, 0.8);
++
++  BOOL cancelled = travel.x * kSideTravel < -kCancelTravel;
++  if (cancelled != _cancelled) {
++    _cancelled = cancelled;
++    _cancel.target = cancelled ? 1 : 0;
++    Tick(cancelled ? NSHapticFeedbackPatternLevelChange
++                   : NSHapticFeedbackPatternAlignment);
++  }
++  if (selection != _selection) {
++    _selection = selection;
++    _row.target = selection;
++    if (!cancelled) {
++      Tick(NSHapticFeedbackPatternAlignment);
++    }
++  }
++  [self startClock];
++  [self layout];
++}
++
++// Showing and dismissing //////////////////////////////////////////////////////
++
+ - (void)showPanelForView:(NSView*)view {
+   // The self.view should be added to the hierarchy before its initial position
+   // can be set, because setProgress:finished: depends on the superview's frame.
++  self.view.frame = view.bounds;
+   [view addSubview:self.view];
++  _chevron.contentsScale = view.window.backingScaleFactor ?: 2;
+   [self setProgress:0 finished:NO];  // Set initial view position.
+ }
+ 
+ - (void)dismiss {
+-  const CGFloat kFadeOutDurationSeconds = 0.4;
++  if (!self.isViewLoaded || !self.view.superview || _dismissing) {
++    return;
++  }
++  _dismissing = YES;
++  _armedAtDismiss = _armed;
++  _dismissBounds = self.view.bounds;
++  self.view.autoresizingMask = NSViewNotSizable;
++  _exit.target = 1;
++  // The navigation can hide this page (keeping it to come back to) before
++  // the fade ends. Go at once then, or it would finish fading, mid-way, the
++  // next time the page is shown.
++  __weak HistoryOverlayController* weakSelf = self;
++  static_cast<HistoryOverlayView*>(self.view).onPageGone = ^{
++    [weakSelf removeNow];
++  };
++  if (self.view.isHiddenOrHasHiddenAncestor || !self.view.window) {
++    [self removeNow];
++    return;
++  }
++  [self startClock];
++}
+ 
+-  [NSAnimationContext beginGrouping];
+-  NSAnimationContext.currentContext.duration = kFadeOutDurationSeconds;
+-  [self.view.animator removeFromSuperview];
+-  [NSAnimationContext endGrouping];
++- (void)removeNow {
++  [self stopClock];
++  [self.view removeFromSuperview];
+ }
+ 
+ @end
+--- a/chrome/browser/ui/cocoa/history_overlay_controller_unittest.mm
++++ b/chrome/browser/ui/cocoa/history_overlay_controller_unittest.mm
+@@ -33,8 +33,9 @@
+   [controller showPanelForView:test_view()];
+   EXPECT_EQ(1u, [[test_view() subviews] count]);
+ 
+-  // We expect the view to be removed from its superview immediately
+-  // after dismiss, even though it may still be animating a fade out.
++  // The indicator fades out in place, then leaves the hierarchy.
+   [controller dismiss];
++  [NSRunLoop.currentRunLoop
++      runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+   EXPECT_EQ(0u, [[test_view() subviews] count]);
+ }

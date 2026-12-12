@@ -1,0 +1,122 @@
+--- a/chrome/browser/global_keyboard_shortcuts_mac.mm
++++ b/chrome/browser/global_keyboard_shortcuts_mac.mm
+@@ -145,7 +145,8 @@
+ 
+       {true,  true,  false, false, kVK_ANSI_M,            IDC_SHOW_AVATAR_MENU},
+       {true,  false, false, true,  kVK_ANSI_L,            IDC_SHOW_DOWNLOADS},
+-      {true,  true,  false, false, kVK_ANSI_C,            IDC_DEV_TOOLS_INSPECT},
++      // Stead: ⌘⇧C copies the page's address; ⌥⌘C still inspects.
++      {true,  true,  false, false, kVK_ANSI_C,            IDC_COPY_URL},
+       {true,  false, false, true,  kVK_ANSI_C,            IDC_DEV_TOOLS_INSPECT},
+       {true,  false, false, true,  kVK_DownArrow,         IDC_FOCUS_NEXT_PANE},
+       {true,  false, false, true,  kVK_UpArrow,           IDC_FOCUS_PREVIOUS_PANE},
+--- a/chrome/browser/ui/cocoa/accelerators_cocoa.mm
++++ b/chrome/browser/ui/cocoa/accelerators_cocoa.mm
+@@ -46,7 +46,6 @@
+     {IDC_PASTE, ui::EF_COMMAND_DOWN, ui::VKEY_V},
+     {IDC_PRINT, ui::EF_COMMAND_DOWN, ui::VKEY_P},
+     {IDC_RESTORE_TAB, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN, ui::VKEY_T},
+-    {IDC_SAVE_PAGE, ui::EF_COMMAND_DOWN, ui::VKEY_S},
+     {IDC_SHOW_BOOKMARK_BAR, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN,
+      ui::VKEY_B},
+     {IDC_SHOW_BOOKMARK_MANAGER, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN,
+@@ -114,8 +113,10 @@
+      ui::VKEY_I},
+ #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+     {IDC_TAB_SEARCH, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN, ui::VKEY_A},
+-    {IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN,
+-     ui::VKEY_L},
++    // Stead: ⌘S shows and hides the sidebar, and ⌘⇧C copies the page's
++    // address, as in Arc. Save Page keeps its menu item.
++    {IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, ui::EF_COMMAND_DOWN, ui::VKEY_S},
++    {IDC_COPY_URL, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN, ui::VKEY_C},
+     {IDC_NEW_SPLIT_TAB, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN, ui::VKEY_N},
+ };
+ 
+--- a/chrome/browser/ui/cocoa/main_menu_builder.mm
++++ b/chrome/browser/ui/cocoa/main_menu_builder.mm
+@@ -310,9 +310,10 @@
+                   .command_id(IDC_SHOW_SEARCH_TOOLS),
+                Item(IDS_SWITCH_TO_VERTICAL_TAB_MAC)
+                    .command_id(IDC_TOGGLE_VERTICAL_TABS),
++              // Stead: the sidebar, as in Arc.
+               Item(IDS_VERTICAL_TABS_VIEW_MENU_TOGGLE_COLLAPSE)
+                   .command_id(IDC_TOGGLE_VERTICAL_TABS_COLLAPSE)
+-                  .key_equivalent(@"L", NSEventModifierFlagCommand),
++                  .key_equivalent(@"s", NSEventModifierFlagCommand),
+               Item(IDS_CUSTOMIZE_TOUCH_BAR)
+                   .tag(IDC_CUSTOMIZE_TOUCH_BAR)
+                   .action(@selector(toggleTouchBarCustomizationPalette:))
+--- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+@@ -578,6 +578,15 @@
+       break;
+     }
+     case IDC_TOGGLE_VERTICAL_TABS_COLLAPSE: {
++      // Stead: the sidebar takes this command, and ⌘S.
++      if (std::optional<bool> collapsed =
++              browser_view_->IsSteadSidebarCollapsed()) {
++        result->set_hidden_state = true;
++        result->new_hidden_state = false;
++        result->new_title =
++            *collapsed ? u"Show Sidebar" : u"Hide Sidebar";
++        break;
++      }
+       if (auto* vertical_tab_strip_state_controller =
+               tabs::VerticalTabStripStateController::From(browser)) {
+         result->set_hidden_state = true;
+@@ -678,6 +687,11 @@
+ 
+   BrowserWindowInterface* browser = browser_view_->browser();
+ 
++  if (command == IDC_TOGGLE_VERTICAL_TABS_COLLAPSE &&
++      browser_view_->ToggleSteadSidebar()) {
++    return true;
++  }
++
+   if (command == IDC_TOGGLE_VERTICAL_TABS) {
+     if (auto* controller =
+             tabs::VerticalTabStripStateController::From(browser)) {
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -3115,6 +3115,26 @@
+   }
+ }
+ 
++std::optional<bool> BrowserView::IsSteadSidebarCollapsed() const {
++#if BUILDFLAG(IS_MAC)
++  if (GetSteadSidebarWidth() > 0) {
++    return stead_sidebar_->collapsed();
++  }
++#endif
++  return std::nullopt;
++}
++
++bool BrowserView::ToggleSteadSidebar() {
++  std::optional<bool> collapsed = IsSteadSidebarCollapsed();
++  if (!collapsed) {
++    return false;
++  }
++#if BUILDFLAG(IS_MAC)
++  stead_sidebar_->SetCollapsed(!*collapsed);
++#endif
++  return true;
++}
++
+ bool BrowserView::IsBookmarkBarVisible() const {
+   if (!WindowFeatureController::From(browser_)->SupportsWindowFeature(
+           WindowFeatureController::WindowFeature::kFeatureBookmarkBar)) {
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -793,6 +793,11 @@
+   void CloseTabSearchBubble() override;
+ 
+   bool IsBookmarkBarVisible() const;
++
++  // Stead: whether the sidebar is shown and collapsed (unset without one),
++  // and docking or collapsing it; false without one.
++  std::optional<bool> IsSteadSidebarCollapsed() const;
++  bool ToggleSteadSidebar();
+   bool IsBookmarkBarAnimating() const;
+ 
+ #if !BUILDFLAG(IS_CHROMEOS)

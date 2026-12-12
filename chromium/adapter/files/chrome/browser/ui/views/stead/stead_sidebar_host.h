@@ -1,0 +1,143 @@
+// Copyright 2026 The Stead Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef CHROME_BROWSER_UI_VIEWS_STEAD_STEAD_SIDEBAR_HOST_H_
+#define CHROME_BROWSER_UI_VIEWS_STEAD_STEAD_SIDEBAR_HOST_H_
+
+#include <stdint.h>
+
+#include <memory>
+#include <string>
+
+#include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/views/stead/stead_sidebar_model.h"
+#include "ui/gfx/geometry/rect.h"
+
+class BrowserWindowInterface;
+#ifdef __OBJC__
+@class NSEvent;
+#else
+class NSEvent;
+#endif
+struct BrowserLayoutParams;
+
+namespace views {
+class NativeViewHost;
+class View;
+}  // namespace views
+
+namespace stead {
+
+struct SteadShellApi;
+struct ActionSink;
+struct ObjCStorage;
+
+// Hosts the GPUI sidebar (libstead_shell.dylib) at the leading edge of one
+// normal browser window and bridges it to that window's TabStripModel.
+//
+// BrowserView owns the window, event loop, navigation services and page.
+// A full-height NSView hosts GPUI, with a temporary native text editor for
+// the address field. Width zero restores the stock window after a failure.
+class SteadSidebarHost : public TabStripModelObserver {
+ public:
+  // Returns nullptr unless --stead-shell is present and `browser` is a normal
+  // tabbed window. `browser_view` must already be in a widget. Loading and
+  // mounting finish asynchronously; on failure the host goes inert.
+  static std::unique_ptr<SteadSidebarHost> MaybeCreate(
+      BrowserWindowInterface* browser,
+      views::View* browser_view);
+
+  SteadSidebarHost(const SteadSidebarHost&) = delete;
+  SteadSidebarHost& operator=(const SteadSidebarHost&) = delete;
+  ~SteadSidebarHost() override;
+
+  // Width in DIPs to reserve at the leading edge; 0 when inactive.
+  int width() const { return active_ ? (collapsed_ ? 8 : width_) : 0; }
+
+  void FocusAddress(const std::u16string& text);
+  void SetCollapsed(bool collapsed);
+  bool collapsed() const { return collapsed_; }
+  base::RepeatingCallback<bool(const std::u16string&)> submit;
+  base::RepeatingClosure page_info;
+  base::RepeatingCallback<bool()> insecure;
+
+  // Bounds relative to BrowserView for native mouse hit testing.
+  gfx::Rect bounds() const;
+
+  // Positions the sidebar from the frame's layout params in BrowserView-local
+  // coordinates (before the sidebar inset is applied). The sidebar spans the
+  // full height, with the native traffic lights in the GPUI toolbar row.
+  // `visible` is false e.g. in tab (content) fullscreen.
+  void Layout(const BrowserLayoutParams& local_params, bool visible);
+
+  // Unmounts the shell and removes the view. Safe to call more than once.
+  // BrowserView calls it when its widget is destroying, before tabs go away.
+  void Shutdown();
+
+  // TabStripModelObserver:
+  void OnTabStripModelChanged(
+      TabStripModel* tab_strip_model,
+      const TabStripModelChange& change,
+      const TabStripSelectionChange& selection) override;
+  void OnTabChangedAt(tabs::TabInterface* tab,
+                      TabChangeType change_type) override;
+  void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
+  void OnTabBlockedStateChanged(tabs::TabInterface* tab) override;
+  void OnTabStripModelDestroyed(TabStripModel* tab_strip_model) override;
+
+  // Entry point for deferred actions from the shell. Public for the task
+  // posted by the C trampoline; not for other callers.
+  void HandleAction(std::string action, uint64_t tab_id, std::string value);
+
+ private:
+  SteadSidebarHost(BrowserWindowInterface* browser, views::View* browser_view);
+
+  void Start();
+  void OnLibraryLoaded(const SteadShellApi* api);
+  void Fail(const char* reason);
+  void TearDown(bool relayout);
+
+  void ScheduleSync();
+  // ⌘S and ⌘⇧C in this window; whether |event| was one of them.
+  bool HandleShortcut(NSEvent* event);
+  void SyncNow();
+  WindowSnapshot BuildSnapshot(bool* icons_changed);
+
+  // Resolves `tab_id` to an index in this window's model; kNoTab if unknown
+  // or in another window. When `allow_active` and `tab_id` is 0, the active
+  // tab's index.
+  int ResolveTab(uint64_t tab_id, bool allow_active) const;
+
+  const raw_ptr<BrowserWindowInterface> browser_;
+  raw_ptr<views::View> browser_view_;
+  raw_ptr<views::NativeViewHost> native_host_ = nullptr;
+  // Holds the container NSView; Objective-C stays out of this header because
+  // browser_view.cc is plain C++.
+  std::unique_ptr<ObjCStorage> objc_;
+
+  raw_ptr<const SteadShellApi> api_ = nullptr;
+  std::unique_ptr<ActionSink> sink_;
+  uint64_t shell_id_ = 0;
+  bool observing_ = false;
+
+  // True from creation until failure or shutdown; the width is reserved even
+  // while the library loads, so a successful mount does not shift the page.
+  bool active_ = true;
+  bool shut_down_ = false;
+  bool collapsed_ = false;
+  bool focus_after_layout_ = false;
+  int width_ = kDefaultSidebarWidth;
+
+  bool sync_scheduled_ = false;
+  std::string last_json_;
+
+  base::WeakPtrFactory<SteadSidebarHost> weak_factory_{this};
+};
+
+}  // namespace stead
+
+#endif  // CHROME_BROWSER_UI_VIEWS_STEAD_STEAD_SIDEBAR_HOST_H_
