@@ -7,6 +7,28 @@ tabs, spaces and address field.
 
 Early and macOS only (arm64).
 
+## Trying the interface (Blue)
+
+The shell runs on its own as **Blue**, with no Chromium build: placeholder
+pages stand in for websites, and everything else (tabs, pinning, dragging,
+spaces, the sidebar) is the real interface.
+
+You need a Mac, [Rust](https://rustup.rs) 1.85 or later and the Xcode command
+line tools (`xcode-select --install`). Then:
+
+```sh
+git clone https://github.com/judekim0507/stead.git
+cd stead
+cargo run --release
+```
+
+Liquid Glass needs macOS 26; earlier versions draw a plain highlight instead.
+
+Things to try: drag tabs into the pinned grid and back, shift-click a run of
+tabs, swipe two fingers sideways to change spaces, drag the sidebar's edge,
+and ⌘S to hide the sidebar, then hover the window's left edge to bring it
+back.
+
 ## Layout
 
 - `src/`: the GPUI shell. Built as `libstead_shell.dylib` for Stead. It also
