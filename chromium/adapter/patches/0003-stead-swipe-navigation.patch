@@ -348,15 +348,15 @@
 +
 +// Finger travel: a row per this much of the trackpad's height, and sideways,
 +// this many points per trackpad width, rubber-banded.
-+constexpr CGFloat kRowTravel = 0.06;
++constexpr CGFloat kRowTravel = 0.07;
 +constexpr CGFloat kSideTravel = 320;
 +constexpr CGFloat kSideGive = 16;
 +// Pulling back this far toward the edge folds the menu back into the button
 +// and cancels.
 +constexpr CGFloat kCancelTravel = 36;
-+// How hard each row holds the list: it barely moves near a row, then snaps
-+// through the middle to the next. 1 would follow the fingers evenly.
-+constexpr CGFloat kDetent = 3;
++// How far a row lets the list follow the fingers before it lets go, in rows:
++// held there like a magnet, it snaps to the next row past halfway.
++constexpr CGFloat kHold = 0.14;
 +// Past either end, the most the list gives, in rows.
 +constexpr CGFloat kEndGive = 0.15;
  
@@ -386,8 +386,9 @@
 +  return std::copysign(give, x);
 +}
 +
-+// The list's position for the fingers at `rows`, continuous: held near each
-+// row, snapping through the middle, giving a little past either end.
++// Where the list goes for the fingers at `rows`: held to the nearest row,
++// giving only a little toward the next, and past either end. Crossing
++// halfway moves the target a whole row, and the row spring makes that a snap.
 +CGFloat Detent(CGFloat rows, CGFloat last) {
 +  if (rows <= 0) {
 +    return RubberBand(rows * 0.5, kEndGive);
@@ -396,8 +397,7 @@
 +    return last + RubberBand((rows - last) * 0.5, kEndGive);
 +  }
 +  CGFloat row = std::round(rows);
-+  CGFloat x = rows - row;
-+  return row + std::copysign(0.5 * std::pow(std::abs(2 * x), kDetent), x);
++  return row + RubberBand((rows - row) * 0.4, kHold);
 +}
 +
 +// A damped spring toward `target`, stepped once a frame.
@@ -600,8 +600,8 @@
 +    _arm.zeta = 0.62;
 +    _morph.omega = 24;
 +    _morph.zeta = 0.86;
-+    _row.omega = 36;
-+    _row.zeta = 0.8;
++    _row.omega = 32;
++    _row.zeta = 0.74;
 +    _cancel.omega = 30;
 +    _exit.omega = 26;
 +    _row.Snap(0);
