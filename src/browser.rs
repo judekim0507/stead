@@ -47,8 +47,8 @@ const TOOLBAR_HEIGHT: f32 = 44.;
 /// typed text on its top row (Chromium's field, at the rect reported for it)
 /// and the suggestions under it.
 const BAR_WIDTH: f32 = 640.;
-const BAR_RADIUS: f32 = 18.;
-const BAR_FIELD: f32 = 58.;
+const BAR_RADIUS: f32 = 22.;
+const BAR_FIELD: f32 = 48.;
 /// The text's left edge, past the search glyph, and its line's height.
 const BAR_TEXT_LEFT: f32 = 52.;
 const BAR_TEXT_HEIGHT: f32 = 24.;
