@@ -51,6 +51,24 @@ struct AutofillPage: View {
                 }
                 Button("Add Card…") { addingCard = true }
                     .disabled(!store.state.autofillReady || !store.state.autofillCards)
+                Toggle(isOn: Binding(
+                    get: { store.state.cardReauth },
+                    set: { on in
+                        Vault.unlock("change how cards are filled") {
+                            store.set("card_reauth", on)
+                        }
+                    })
+                ) {
+                    Labelled(
+                        title: "Ask for Touch ID before filling a card",
+                        detail: "Or your Mac’s password, so no one else at your Mac can pay with it.")
+                }
+                .disabled(!store.state.autofillCards)
+                ToggleRow(
+                    title: "Save security codes",
+                    detail: "Fills in a card’s CVC too, once you’ve typed it.",
+                    path: \.saveCvc, key: "save_cvc")
+                    .disabled(!store.state.autofillCards)
                 ToggleRow(
                     title: "Let sites check for saved cards",
                     detail: "Checkout pages can show faster ways to pay.",

@@ -256,6 +256,8 @@ struct Snapshot: Codable {
     var autofillAddresses = true
     var autofillCards = true
     var canMakePayment = true
+    var saveCvc = true
+    var cardReauth = false
     var passwordsReady = false
     var passwords: [Password] = []
     var neverSaved: [NeverSaved] = []

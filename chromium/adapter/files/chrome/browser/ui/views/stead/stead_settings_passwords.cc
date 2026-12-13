@@ -56,6 +56,8 @@ constexpr BooleanPref kBooleans[] = {
     {"autofill_addresses", "autofill.profile_enabled"},
     {"autofill_cards", "autofill.credit_card_enabled"},
     {"can_make_payment", "payments.can_make_payment_enabled"},
+    {"save_cvc", "autofill.payment_cvc_storage"},
+    {"card_reauth", "autofill.payment_methods_mandatory_reauth"},
 };
 
 // Names one saved login across snapshots: its site and username.
