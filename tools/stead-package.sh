@@ -71,6 +71,9 @@ done
 [[ ! -L "$shell" && ! -L "$contents/Resources/Stead" ]] || fail "unexpected shell symlink"
 /usr/bin/plutil -replace SteadShell -bool true "$info"
 /usr/bin/plutil -replace CFBundleDisplayName -string Stead "$info"
+# The menu bar's and Activity Monitor's name. The bundle keeps Chromium's
+# file names (the framework and helpers are found by them).
+/usr/bin/plutil -replace CFBundleName -string Stead "$info"
 /usr/bin/plutil -replace CrProductDirName -string "$product_dir" "$info"
 
 # Match the loader's regular-file and permission checks. Replace the cloned

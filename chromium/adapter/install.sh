@@ -5,11 +5,13 @@
 #   chromium/adapter/install.sh <chromium-src> --check      report, change nothing
 #   chromium/adapter/install.sh <chromium-src> --uninstall  revert both steps
 #
-# Two steps, both reversible:
+# Three steps, all reversible:
 #   1. Copy files/chrome/browser/ui/views/stead/ into the tree (a new
 #      directory owned entirely by this adapter; unchanged files keep their timestamps).
 #   2. Apply patches/*.patch with `patch -p1` (BrowserView, the layout
 #      delegate and frame/BUILD.gn). A patch already applied is skipped.
+#   3. Brand the interface text as Stead with brand.py (originals kept in
+#      <chromium-src>/.stead-brand/).
 #
 # Apply after the ungoogled-chromium patches and domain substitution; the
 # patch context does not touch substituted strings either way.
@@ -69,10 +71,13 @@ case "$mode" in
       echo "patch: $state $(basename "$p")"
       [[ "$state" == conflict ]] && status=1
     done
+    python3 "$here/brand.py" "$src" --check > /dev/null &&
+      echo "branding: current" || echo "branding: pending"
     exit "$status"
     ;;
 
   --uninstall)
+    python3 "$here/brand.py" "$src" --uninstall
     for ((i = ${#patches[@]} - 1; i >= 0; i--)); do
       p="${patches[$i]}"
       if [[ "$(patch_state "$p")" == applied ]]; then
@@ -112,6 +117,7 @@ case "$mode" in
         echo "applied $(basename "$p")"
       fi
     done
+    python3 "$here/brand.py" "$src"
     ;;
 
   *)
