@@ -46,6 +46,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
 #include "chrome/browser/ui/views/stead/stead_omnibox.h"
+#include "chrome/browser/ui/views/stead/stead_web_store.h"
 #include "chrome/browser/ui/views/stead/stead_shell_library.h"
 #include "components/favicon/core/favicon_service.h"
 #include "components/search_engines/template_url.h"
@@ -844,6 +845,10 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
   shell_id_ = shell_id;
 
   browser_->GetTabStripModel()->AddObserver(this);
+  for (int i = 0; i < browser_->GetTabStripModel()->count(); ++i) {
+    stead::SteadWebStore::CreateForWebContents(
+        browser_->GetTabStripModel()->GetWebContentsAt(i));
+  }
   observing_ = true;
 
   browser_view_->SetBackground(
@@ -1498,6 +1503,11 @@ void SteadSidebarHost::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,
     const TabStripSelectionChange& selection) {
+  if (change.type() == TabStripModelChange::kInserted) {
+    for (const auto& inserted : change.GetInsert()->contents) {
+      stead::SteadWebStore::CreateForWebContents(inserted.contents);
+    }
+  }
   if (selection.active_tab_changed()) {
     focus_after_layout_ = false;
     [objc_->container endEditing];

@@ -43,6 +43,8 @@ source_set("stead") {
     "stead_shell_library.mm",
     "stead_sidebar_host.h",
     "stead_sidebar_host.mm",
+    "stead_web_store.cc",
+    "stead_web_store.h",
   ]
   public_deps = [
     ":model",
@@ -56,6 +58,7 @@ source_set("stead") {
     "//chrome/browser/favicon",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/search_engines",
+    "//chrome/common",
     "//components/favicon/core",
     "//components/keyed_service/core",
     "//components/omnibox/browser",

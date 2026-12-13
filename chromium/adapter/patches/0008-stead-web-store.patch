@@ -1,0 +1,41 @@
+--- a/chrome/browser/download/download_crx_util.cc
++++ b/chrome/browser/download/download_crx_util.cc
+@@ -18,6 +18,8 @@
+ #include "components/download/public/common/download_item.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/download_item_utils.h"
++#include "content/public/browser/web_contents.h"
++#include "url/url_constants.h"
+ #include "extensions/browser/crx_installer.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/browser/install_prompt_data.h"
+@@ -89,8 +91,29 @@
+ }
+ }  // namespace
+ 
++// Stead: the Chrome Web Store's own download link, followed from one of its
++// pages ("Add to Stead"; see chrome/browser/ui/views/stead/stead_web_store.cc).
++// Ungoogled Chromium no longer knows the store, so it is named here.
++bool IsSteadWebStoreDownload(const DownloadItem& item) {
++  const GURL& url = item.GetOriginalUrl();
++  if (!url.SchemeIs(url::kHttpsScheme) || url.host() != "clients2.google.com" ||
++      url.path() != "/service/update2/crx") {
++    return false;
++  }
++  const auto is_store = [](const GURL& page) {
++    return page.SchemeIs(url::kHttpsScheme) &&
++           page.host() == "chromewebstore.google.com";
++  };
++  content::WebContents* const contents =
++      content::DownloadItemUtils::GetWebContents(
++          const_cast<DownloadItem*>(&item));
++  return is_store(item.GetReferrerUrl()) ||
++         (contents && is_store(contents->GetLastCommittedURL()));
++}
++
+ bool OffStoreInstallAllowedByPrefs(Profile* profile, const DownloadItem& item) {
+   return g_allow_offstore_install_for_testing ||
++         IsSteadWebStoreDownload(item) ||
+          extensions::ExtensionManagementFactory::GetForBrowserContext(profile)
+              ->IsOffstoreInstallAllowed(item.GetURL(), item.GetReferrerUrl());
+ }
