@@ -347,7 +347,14 @@ struct Reply {
 final class Store: ObservableObject {
     static let shared = Store()
 
+    func loadExperiments() {
+        let list = request("experiments").values["experiments"] as? [[String: Any]] ?? []
+        experiments = list.compactMap(ExperimentsPage.experiment)
+    }
+
     @Published var state = Snapshot()
+    /// chrome://flags, read the first time anyone searches.
+    @Published var experiments: [ExperimentsPage.Experiment]?
     @Published var loaded = false
     /// The page on show, which Chromium can also pick (a chrome://settings link).
     @Published var page: Page = .general

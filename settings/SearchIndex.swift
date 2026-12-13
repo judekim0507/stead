@@ -29,7 +29,7 @@ struct SettingEntry: Identifiable, Hashable {
         case file(String)
     }
 
-    var id: String { "\(page.rawValue)/\(site ?? "")/\(title)\(isPage ? "/page" : "")" }
+    var id: String { "\(page.rawValue)/\(site ?? "")/\(sheet ?? "")/\(title)\(isPage ? "/page" : "")" }
 
     /// Page › Section, as a result shows where it lives.
     var breadcrumb: String {
@@ -207,7 +207,7 @@ extension SettingEntry {
         // About
         e(.about, "Version", ["about", "build", "chromium version", "update"]),
         e(.about, "Open-source licenses", ["credits", "licenses", "open source"]),
-        e(.about, "Experiments", "Unfinished Chromium features, for testing. Some break things.", ["flags", "chrome flags", "about flags", "experimental"]),
+        e(.about, "Experiments", "Unfinished Chromium features, for testing. Some break things.", ["chrome flags", "about flags", "experimental"]),
     ]
 }
 
@@ -253,7 +253,7 @@ enum SettingsSearch {
 
     /// Settings, then the things you have: extensions by name.
     @MainActor
-    static func entries(_ state: Snapshot) -> [SettingEntry] {
+    static func entries(_ state: Snapshot, experiments: [ExperimentsPage.Experiment] = []) -> [SettingEntry] {
         let extensions = state.extensions.map { item in
             SettingEntry(
                 page: .extensions, title: item.name, detail: item.description.isEmpty ? nil : item.description,
@@ -287,7 +287,14 @@ enum SettingsSearch {
                 section: "Sites", terms: ["site", "permissions"], site: "origin:https://\(host)",
                 symbol: "globe", image: .favicon(nil, host: host))
         }
-        return SettingEntry.all + extensions + passwords + engines + sites
+        // Opening one shows it alone on Experiments.
+        let flags = experiments.map { item in
+            SettingEntry(
+                page: .experiments, title: item.title, detail: item.detail.isEmpty ? nil : item.detail,
+                terms: [item.id.replacingOccurrences(of: "-", with: " ")], symbol: "flask.fill",
+                sheet: item.id)
+        }
+        return SettingEntry.all + extensions + passwords + engines + sites + flags
     }
 
     static func search(_ query: String, in entries: [SettingEntry] = SettingEntry.all) -> [Result] {
@@ -299,14 +306,25 @@ enum SettingsSearch {
             // unless the page is what was typed.
             var score = Self.score(entry, query: query)
             if entry.isPage && score < 950 { score -= 150 }
+            // Experiments come after real settings, and only by name.
+            if entry.page == .experiments && !entry.isPage {
+                score = score >= 500 ? score - 400 : 0
+            }
             if score > 0 {
                 results.append(Result(entry: entry, score: score, term: term(entry, query: query)))
             }
         }
         // Stable: ties keep the order pages appear in.
-        return results.enumerated()
+        let ranked = results.enumerated()
             .sorted { $0.element.score == $1.element.score ? $0.offset < $1.offset : $0.element.score > $1.element.score }
             .map(\.element)
+        // A handful of experiments at most: there are hundreds.
+        var flags = 0
+        return ranked.filter { result in
+            guard result.entry.page == .experiments, !result.entry.isPage else { return true }
+            flags += 1
+            return flags <= 5
+        }
     }
 
     /// The first of the entry's other names the query is in, unless the

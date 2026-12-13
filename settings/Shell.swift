@@ -8,6 +8,8 @@ import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
     case general, appearance, search, privacy, history, bookmarks, downloads, sites, passwords, autofill, extensions, system, about
+    /// Reached from About, not the sidebar.
+    case experiments
 
     var id: String { rawValue }
 
@@ -26,6 +28,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .extensions: "Extensions"
         case .system: "System"
         case .about: "About Stead"
+        case .experiments: "Experiments"
         }
     }
 
@@ -53,6 +56,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .extensions: "puzzlepiece.extension.fill"
         case .system: "cpu"
         case .about: "info"
+        case .experiments: "flask.fill"
         }
     }
 
@@ -103,6 +107,7 @@ enum Page: String, CaseIterable, Identifiable {
              "energy saver", "battery", "performance", "relaunch", "keep active", "reset",
              "restore defaults"]
         case .about: ["version", "chromium", "licenses", "update"]
+        case .experiments: ["flags", "chrome flags", "about flags", "experimental", "features", "labs"]
         }
     }
 
@@ -128,7 +133,7 @@ struct SettingsView: View {
 
     var body: some View {
         let searchText = query.trimmingCharacters(in: .whitespaces)
-        let entries = SettingsSearch.entries(store.state)
+        let entries = SettingsSearch.entries(store.state, experiments: store.experiments ?? [])
         let found = SettingsSearch.search(searchText, in: entries)
         // Nothing for what was typed: try it spelt the way settings spell it.
         let correction = found.isEmpty ? SettingsSearch.corrected(searchText) : nil
@@ -164,7 +169,10 @@ struct SettingsView: View {
                 .keyboardShortcut("f")
                 .hidden()
         }
-        .onChange(of: query) { _, _ in selected = 0 }
+        .onChange(of: query) { _, text in
+            selected = 0
+            if !text.isEmpty && store.experiments == nil { store.loadExperiments() }
+        }
         .onChange(of: store.place) { old, _ in store.went(from: old) }
         .onChange(of: store.find, initial: true) { _, find in
             guard let find else { return }
@@ -591,6 +599,7 @@ private struct Detail: View {
                 case .extensions: ExtensionsPage()
                 case .system: SystemPage()
                 case .about: AboutPage()
+                case .experiments: ExperimentsPage()
                 }
             }
             .formStyle(.grouped)

@@ -12,6 +12,7 @@
 // "flag:<name>" to a number changes it.
 
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -122,6 +123,67 @@ class Flags : public Section {
     }
     out.Set("flags", std::move(values));
     out.Set("flags_relaunch", flags != Launched());
+  }
+
+  // The Experiments page: every flag chrome://flags offers on this Mac.
+  //   experiments          → {"experiments": [chrome://flags' entries]}
+  //   experiment_set       {"name": entry or option name, "enabled": bool}
+  //   experiments_reset    every flag back to its default
+  bool Command(std::string_view name,
+               const base::Value& value,
+               base::DictValue& reply) override {
+    if (name == "experiments") {
+      flags_ui::PrefServiceFlagsStorage storage(local_state());
+      base::ListValue supported;
+      base::ListValue unsupported;
+      about_flags::GetFlagFeatureEntries(
+          &storage, flags_ui::kGeneralAccessFlagsOnly, supported, unsupported);
+      reply.Set("experiments", std::move(supported));
+      return true;
+    }
+    if (name == "experiment_set") {
+      const base::DictValue* fields = value.GetIfDict();
+      const std::string* flag = fields ? fields->FindString("name") : nullptr;
+      const std::optional<bool> enabled =
+          fields ? fields->FindBool("enabled") : std::nullopt;
+      if (!flag || !enabled) {
+        Fail(reply, "Missing fields.");
+        return true;
+      }
+      flags_ui::PrefServiceFlagsStorage storage(local_state());
+      about_flags::SetFeatureEntryEnabled(&storage, *flag, *enabled);
+      storage.CommitPendingWrites();
+      changed().Run();
+      return true;
+    }
+    // A flag that takes text, like a list of origins.
+    if (name == "experiment_text") {
+      const base::DictValue* fields = value.GetIfDict();
+      const std::string* flag = fields ? fields->FindString("name") : nullptr;
+      const std::string* text = fields ? fields->FindString("value") : nullptr;
+      const FeatureEntry* entry = flag ? Find(*flag) : nullptr;
+      if (!entry || !text) {
+        Fail(reply, "Missing fields.");
+        return true;
+      }
+      flags_ui::PrefServiceFlagsStorage storage(local_state());
+      if (entry->type == FeatureEntry::ORIGIN_LIST_VALUE) {
+        about_flags::SetOriginListFlag(*flag, *text, &storage);
+      } else if (entry->type == FeatureEntry::STRING_VALUE) {
+        about_flags::SetStringFlag(*flag, *text, &storage);
+      }
+      storage.CommitPendingWrites();
+      changed().Run();
+      return true;
+    }
+    if (name == "experiments_reset") {
+      flags_ui::PrefServiceFlagsStorage storage(local_state());
+      about_flags::ResetAllFlags(&storage);
+      storage.CommitPendingWrites();
+      changed().Run();
+      return true;
+    }
+    return false;
   }
 
   bool Set(std::string_view key, const base::Value& value) override {

@@ -35,8 +35,8 @@ struct AboutPage: View {
                 ActionRow(
                     title: "Experiments",
                     detail: "Unfinished Chromium features, for testing. Some break things.",
-                    button: "Open…"
-                ) { store.open("chrome://flags") }
+                    button: "Show"
+                ) { store.page = .experiments }
             }
         }
     }

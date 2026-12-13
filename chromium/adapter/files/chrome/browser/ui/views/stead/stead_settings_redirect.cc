@@ -216,6 +216,10 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
   if (url.host() == chrome::kChromeUIBookmarksHost) {
     return "bookmarks";
   }
+  // chrome://flags, or chrome://flags/#name for one of them.
+  if (url.host() == chrome::kChromeUIFlagsHost) {
+    return url.has_ref() ? "experiments/" + std::string(url.ref()) : "experiments";
+  }
   // Google Password Manager's page: every part of it is the Passwords page.
   if (url.host() == "password-manager") {
     return "passwords";
