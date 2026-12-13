@@ -103,6 +103,8 @@ private struct EngineRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            Favicon(data: engine.icon, host: URL(string: engine.url)?.host() ?? engine.keyword)
+                .padding(.trailing, 2)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(engine.name).lineLimit(1)

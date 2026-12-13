@@ -229,8 +229,9 @@ struct Monogram: View {
     var size: CGFloat = 26
 
     var body: some View {
-        let letter = site.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "•"
-        let hue = Double(site.unicodeScalars.reduce(0) { ($0 * 31 + Int($1.value)) % 360 }) / 360
+        let name = Self.name(site)
+        let letter = name.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "•"
+        let hue = Double(name.unicodeScalars.reduce(0) { ($0 * 31 + Int($1.value)) % 360 }) / 360
         RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
             .fill(
                 LinearGradient(
@@ -245,6 +246,16 @@ struct Monogram: View {
                     .font(.system(size: size * 0.48, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white))
             .frame(width: size, height: size)
+    }
+
+    /// The part people know a site by: www.bing.com and search.brave.com
+    /// are B.
+    private static func name(_ site: String) -> Substring {
+        let lower = Substring(site.lowercased())
+        for prefix in ["www.", "m.", "search.", "accounts.", "login."] where lower.hasPrefix(prefix) {
+            return lower.dropFirst(prefix.count)
+        }
+        return lower
     }
 }
 

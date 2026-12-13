@@ -84,6 +84,8 @@ struct Snapshot: Codable {
         var canEdit = false
         var canRemove = false
         var canDefault = false
+        /// The site's icon, when Stead has been there.
+        var icon: Data?
     }
     struct Extension: Codable, Identifiable {
         var id: String
