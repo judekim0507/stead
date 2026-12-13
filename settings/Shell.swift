@@ -377,7 +377,8 @@ private struct Detail: View {
     var body: some View {
         let kind = store.page == .sites ? store.site.flatMap(SiteKind.named) : nil
         let origin = store.page == .sites ? store.site.flatMap(OriginPage.origin) : nil
-        let nested = kind != nil || origin != nil
+        let handlers = store.page == .sites && store.site == "handlers"
+        let nested = kind != nil || origin != nil || handlers
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 if nested {
@@ -391,8 +392,8 @@ private struct Detail: View {
                     }
                     .buttonStyle(.plain)
                     .help("Websites")
-                    Tile(symbol: kind?.symbol ?? "globe", size: 24)
-                    Text(kind?.title ?? origin.map(OriginPage.display) ?? "")
+                    Tile(symbol: kind?.symbol ?? (handlers ? HandlersPage.symbol : "globe"), size: 24)
+                    Text(kind?.title ?? origin.map(OriginPage.display) ?? HandlersPage.title)
                         .font(.system(size: 15, weight: .bold))
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -416,6 +417,8 @@ private struct Detail: View {
                         SiteDetailPage(kind: kind)
                     } else if let origin {
                         OriginPage(origin: origin).id(origin)
+                    } else if handlers {
+                        HandlersPage()
                     } else {
                         SitesPage()
                     }

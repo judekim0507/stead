@@ -157,6 +157,22 @@ struct SitesPage: View {
                         Text("PDFs")
                     }
                 }
+                Button {
+                    store.site = "handlers"
+                } label: {
+                    HStack(spacing: 10) {
+                        Tile(symbol: HandlersPage.symbol, size: 22)
+                        Labelled(
+                            title: HandlersPage.title,
+                            detail: "Sites that open email and other links, like mailto:.")
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             ForEach(SiteKind.groups, id: \.0) { group in
                 let kinds = group.1.filter { store.state.site($0.id) != nil }
@@ -624,5 +640,78 @@ struct OriginPage: View {
             store.request("site_origin_set", ["origin": origin, "type": id, "value": "default"])
         }
         load()
+    }
+}
+
+/// Sites that open links like mailto: and web+ ones, and which is default.
+struct HandlersPage: View {
+    static let title = "Link Handlers"
+    static let symbol = "link"
+
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        Form {
+            Section {
+                ToggleRow(
+                    title: "Sites can ask to open links",
+                    detail: "Like a mail site offering to open email links.",
+                    path: \.handlersEnabled, key: "handlers_enabled")
+            }
+            if store.state.handlers.isEmpty {
+                Section {
+                    Text("No sites open links yet.")
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            ForEach(store.state.handlers, id: \.protocol) { group in
+                Section(header: Header(group.protocol + ":")) {
+                    ForEach(group.handlers, id: \.self) { handler in
+                        LabeledContent {
+                            HStack(spacing: 10) {
+                                if handler.default {
+                                    Text("Default").foregroundStyle(.secondary)
+                                } else {
+                                    Button("Make Default") {
+                                        store.request("handler_default", fields(handler))
+                                    }
+                                }
+                                RemoveButton(help: "Stop \(handler.host) opening \(group.protocol): links") {
+                                    store.request("handler_remove", fields(handler))
+                                }
+                            }
+                        } label: {
+                            Text(handler.host)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(handler.url)
+                        }
+                    }
+                }
+            }
+            if !store.state.handlersIgnored.isEmpty {
+                Section {
+                    ForEach(store.state.handlersIgnored, id: \.self) { handler in
+                        LabeledContent {
+                            RemoveButton(help: "Let \(handler.host) ask again") {
+                                store.request("handler_unignore", fields(handler))
+                            }
+                        } label: {
+                            Text("\(handler.host) · \(handler.protocol):")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                } header: {
+                    Header("Not Allowed")
+                } footer: {
+                    Footer("These sites asked and you said no; they won’t ask again.")
+                }
+            }
+        }
+    }
+
+    private func fields(_ handler: Snapshot.Handler) -> [String: Any] {
+        ["protocol": handler.protocol, "url": handler.url]
     }
 }

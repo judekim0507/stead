@@ -205,6 +205,19 @@ struct Snapshot: Codable {
     var secureDnsManaged = false
     var sites: [Site] = []
     var pdfExternal = false
+    struct Handler: Codable, Hashable {
+        var `protocol`: String
+        var url: String
+        var host: String
+        var `default`: Bool
+    }
+    struct HandlerGroup: Codable, Hashable {
+        var `protocol`: String
+        var handlers: [Handler]
+    }
+    var handlersEnabled = true
+    var handlers: [HandlerGroup] = []
+    var handlersIgnored: [Handler] = []
     // Passwords and autofill
     var savePasswords = true
     var autosignin = true

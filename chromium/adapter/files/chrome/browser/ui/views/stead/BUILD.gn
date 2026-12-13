@@ -52,6 +52,7 @@ source_set("stead") {
     "stead_settings_search.cc",
     "stead_settings_section.cc",
     "stead_settings_section.h",
+    "stead_settings_handlers.cc",
     "stead_settings_site_data.cc",
     "stead_settings_sites.cc",
     "stead_shell_abi.h",
@@ -71,6 +72,7 @@ source_set("stead") {
   deps = [
     ":verify",
     "//chrome/browser/autocomplete",
+    "//chrome/browser/custom_handlers",
     "//chrome/browser/extensions",
     "//chrome/browser/favicon",
     "//chrome/browser/importer",
@@ -85,6 +87,7 @@ source_set("stead") {
     "//components/browsing_data/content",
     "//components/browsing_data/core",
     "//components/crx_file",
+    "//components/custom_handlers",
     "//components/prefs",
     "//components/favicon/core",
     "//components/history/core/browser",

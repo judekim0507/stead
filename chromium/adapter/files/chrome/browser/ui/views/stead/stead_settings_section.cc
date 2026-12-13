@@ -120,7 +120,8 @@ Sections MakeSections(Profile* profile,
   Sections sections;
   for (auto* make : {&MakeGeneral, &MakeAppearance, &MakeSearch, &MakePrivacy,
                      &MakeSites, &MakeExtensions, &MakePasswords,
-                     &MakeAutofill, &MakeImport, &MakeSiteData}) {
+                     &MakeAutofill, &MakeImport, &MakeSiteData,
+                     &MakeHandlers}) {
     sections.push_back(make(profile, changed, emit));
   }
   return sections;

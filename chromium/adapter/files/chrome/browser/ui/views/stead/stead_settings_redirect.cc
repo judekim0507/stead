@@ -82,6 +82,7 @@ constexpr auto kPages = base::MakeFixedFlatMap<std::string_view,
     {"", "general"},
     {"accessibility", "appearance"},
     {"addresses", "autofill"},
+    {"adPrivacy", "privacy"},
     {"appearance", "appearance"},
     {"autofill", "autofill"},
     {"clearBrowserData", "privacy/clear"},
@@ -105,6 +106,7 @@ constexpr auto kPages = base::MakeFixedFlatMap<std::string_view,
     {"privacy", "privacy"},
     {"reset", "system"},
     {"resetProfileSettings", "system/reset"},
+    {"safetyCheck", "privacy"},
     {"search", "search"},
     {"searchEngines", "search"},
     {"security", "privacy"},
@@ -192,6 +194,9 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
     if (name == "all" || name == "siteData") {
       return "sites/data";
     }
+    if (name == "handlers") {
+      return "sites/handlers";
+    }
     if (name == "zoomLevels") {
       return "appearance";
     }
@@ -209,7 +214,9 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
   if (auto it = kPages.find(first); it != kPages.end()) {
     return std::string(it->second);
   }
-  return "general";
+  // A page the window has nothing for, like security keys, stays on the web
+  // rather than dead-ending somewhere else.
+  return std::nullopt;
 }
 
 bool MaybeShowNativeSettings(Profile* profile, const GURL& url) {
