@@ -1,3 +1,65 @@
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -881,6 +881,14 @@
+     ReportPDFLoadStatus(PDFLoadStatus::kTriggeredNoGestureDriveByDownload);
+   }
+ 
++#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++  // Stead: as in Chrome, installing from the Web Store isn't a download to
++  // the user: no downloads bubble, no entry on the downloads page.
++  if (download_crx_util::IsSteadWebStoreDownload(*download)) {
++    DownloadItemModel(download).SetShouldShowInUi(false);
++  }
++#endif
++
+   DownloadTargetDeterminer::CompletionCallback target_determined_callback =
+       base::BindOnce(&ChromeDownloadManagerDelegate::OnDownloadTargetDetermined,
+                      weak_ptr_factory_.GetWeakPtr(), download->GetId(),
+@@ -1223,6 +1231,22 @@
+         &ChromeDownloadManagerDelegate::OnInstallerDone,
+         weak_ptr_factory_.GetWeakPtr(), token, std::move(callback)));
+ 
++    // Stead: a store install that doesn't finish (the prompt is cancelled)
++    // leaves no file behind; the user never saw it as a download.
++    if (download_crx_util::IsSteadWebStoreDownload(*item)) {
++      installer->AddInstallerCallback(base::BindOnce(
++          [](const base::FilePath& path,
++             const std::optional<extensions::CrxInstallError>& error) {
++            if (error) {
++              base::ThreadPool::PostTask(
++                  FROM_HERE,
++                  {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
++                  base::GetDeleteFileCallback(path));
++            }
++          },
++          item->GetFullPath()));
++    }
++
+     installer->InstallCrx(item->GetFullPath());
+ 
+     // The status text and percent complete indicator will change now
+@@ -2522,6 +2546,21 @@
+     OnCheckDownloadAllowedFailed(std::move(check_download_allowed_cb));
+     return;
+   }
++#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++  // Stead: "Add to Stead" on the Chrome Web Store, however many times. It
++  // installs (the prompt asks first) rather than piling up downloads, so the
++  // multiple-downloads limit doesn't apply, as in Chrome.
++  if (request_initiator && request_initiator->scheme() == url::kHttpsScheme &&
++      request_initiator->host() == "chromewebstore.google.com" &&
++      url.SchemeIs(url::kHttpsScheme) &&
++      (url.host() == "clients2.google.com" ||
++       url.host() == "clients2.googleusercontent.com") &&
++      mime_type == "application/x-chrome-extension") {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(check_download_allowed_cb), true));
++    return;
++  }
++#endif
+ 
+   // Check whether download is restricted for saved tab groups.
+   if (tab_groups::RestrictDownloadOnSyncedTabs() &&
 --- a/chrome/browser/download/download_crx_util.cc
 +++ b/chrome/browser/download/download_crx_util.cc
 @@ -18,6 +18,8 @@
@@ -39,3 +101,16 @@
           extensions::ExtensionManagementFactory::GetForBrowserContext(profile)
               ->IsOffstoreInstallAllowed(item.GetURL(), item.GetReferrerUrl());
  }
+--- a/chrome/browser/download/download_crx_util.h
++++ b/chrome/browser/download/download_crx_util.h
+@@ -50,6 +50,10 @@
+ bool OffStoreInstallAllowedByPrefs(Profile* profile,
+                                    const download::DownloadItem& item);
+ 
++// Stead: whether this is the Chrome Web Store's own download of one of its
++// extensions, started from a store page ("Add to Stead").
++bool IsSteadWebStoreDownload(const download::DownloadItem& item);
++
+ }  // namespace download_crx_util
+ 
+ #endif  // CHROME_BROWSER_DOWNLOAD_DOWNLOAD_CRX_UTIL_H_
