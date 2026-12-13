@@ -1,0 +1,268 @@
+// Copyright 2026 The Stead Authors
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// General, Downloads, System and Performance: the profile, the default
+// browser, what opens at launch, where downloads go, and the browser-wide
+// (local state) switches.
+
+#import <Foundation/Foundation.h>
+
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/files/file_path.h"
+#include "base/functional/bind.h"
+#include "base/memory/weak_ptr.h"
+#include "base/strings/sys_string_conversions.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/version_info/version_info.h"
+#include "build/build_config.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/download/download_prefs.h"
+#include "chrome/browser/lifetime/application_lifetime.h"
+#include "chrome/browser/prefs/session_startup_pref.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/shell_integration.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/stead/stead_settings_section.h"
+#include "chrome/common/buildflags.h"
+#include "chrome/common/pref_names.h"
+#include "components/performance_manager/public/user_tuning/prefs.h"
+#include "components/prefs/pref_service.h"
+#include "components/url_formatter/url_fixer.h"
+#include "content/public/browser/web_contents.h"
+#include "url/gurl.h"
+
+namespace stead::settings {
+
+namespace {
+
+namespace perf = performance_manager::user_tuning::prefs;
+
+constexpr BooleanPref kBooleans[] = {
+    {"ask_download", prefs::kPromptForDownload},
+};
+
+// Browser-wide, in local state.
+constexpr BooleanPref kLocalBooleans[] = {
+    {"confirm_quit", prefs::kConfirmToQuitEnabled},
+    {"hardware_acceleration", prefs::kHardwareAccelerationModeEnabled},
+#if BUILDFLAG(ENABLE_BACKGROUND_MODE)
+    {"background_apps", prefs::kBackgroundModeEnabled},
+#endif
+};
+
+// Hardware acceleration takes effect at launch; remember what this run uses.
+bool LaunchedWithAcceleration() {
+  static const bool launched = g_browser_process->local_state()->GetBoolean(
+      prefs::kHardwareAccelerationModeEnabled);
+  return launched;
+}
+
+class General : public Section {
+ public:
+  General(Profile* profile, base::RepeatingClosure changed, Emit emit)
+      : Section(profile, std::move(changed), std::move(emit)) {
+    LaunchedWithAcceleration();
+    Watch({prefs::kPromptForDownload,
+           prefs::kDownloadDefaultDirectory, prefs::kDownloadExtensionsToOpen,
+           prefs::kRestoreOnStartup, prefs::kURLsToRestoreOnStartup});
+    WatchLocal({prefs::kConfirmToQuitEnabled,
+                prefs::kHardwareAccelerationModeEnabled,
+#if BUILDFLAG(ENABLE_BACKGROUND_MODE)
+                prefs::kBackgroundModeEnabled,
+#endif
+                perf::kMemorySaverModeState, perf::kMemorySaverModeAggressiveness,
+                perf::kBatterySaverModeState});
+  }
+
+  void Shown() override {
+    // The default browser can change behind the window, through the system
+    // prompt or another browser.
+    base::MakeRefCounted<shell_integration::DefaultBrowserWorker>()
+        ->StartCheckIsDefault(base::BindOnce(&General::OnDefaultBrowser,
+                                             weak_factory_.GetWeakPtr()));
+  }
+
+  void Add(base::DictValue& out) override {
+    out.Set("profile", base::DictValue().Set("name", ProfileName()));
+    out.Set("version", version_info::GetVersionNumber());
+    out.Set("default_browser", default_browser_);
+
+    const SessionStartupPref startup =
+        SessionStartupPref::GetStartupPref(profile());
+    switch (startup.type) {
+      case SessionStartupPref::LAST:
+      case SessionStartupPref::LAST_AND_URLS:
+        out.Set("startup", "restore");
+        break;
+      case SessionStartupPref::URLS:
+        out.Set("startup", "urls");
+        break;
+      default:
+        out.Set("startup", "new_tab");
+        break;
+    }
+    base::ListValue urls;
+    for (const GURL& url : startup.urls) {
+      urls.Append(url.spec());
+    }
+    out.Set("startup_urls", std::move(urls));
+
+    out.Set("download_dir",
+            DownloadPrefs::FromBrowserContext(profile())->DownloadPath().value());
+    out.Set("auto_open",
+            DownloadPrefs::FromBrowserContext(profile())->IsAutoOpenByUserUsed());
+    AddBooleans(prefs(), kBooleans, out);
+    AddBooleans(local_state(), kLocalBooleans, out);
+    out.Set("relaunch_needed",
+            local_state()->GetBoolean(prefs::kHardwareAccelerationModeEnabled) !=
+                LaunchedWithAcceleration());
+
+    out.Set("memory_saver",
+            local_state()->GetInteger(perf::kMemorySaverModeState) ==
+                static_cast<int>(perf::MemorySaverModeState::kEnabled));
+    out.Set("memory_saver_level",
+            local_state()->GetInteger(perf::kMemorySaverModeAggressiveness));
+    out.Set("energy_saver",
+            local_state()->GetInteger(perf::kBatterySaverModeState));
+  }
+
+  bool Set(std::string_view key, const base::Value& value) override {
+    if (SetBoolean(prefs(), kBooleans, key, value) ||
+        SetBoolean(local_state(), kLocalBooleans, key, value)) {
+      return true;
+    }
+    if (key == "startup" && value.is_string()) {
+      SessionStartupPref pref = SessionStartupPref::GetStartupPref(profile());
+      const std::string& choice = value.GetString();
+      pref.type = choice == "restore" ? SessionStartupPref::LAST
+                  : choice == "urls"  ? SessionStartupPref::URLS
+                                      : SessionStartupPref::DEFAULT;
+      SessionStartupPref::SetStartupPref(profile(), pref);
+    } else if (key == "download_dir" && value.is_string()) {
+      const base::FilePath path(value.GetString());
+      if (path.IsAbsolute()) {
+        DownloadPrefs::FromBrowserContext(profile())->SetDownloadPath(path);
+      }
+    } else if (key == "memory_saver" && value.is_bool()) {
+      SetInteger(local_state(), perf::kMemorySaverModeState,
+                 static_cast<int>(
+                     value.GetBool() ? perf::MemorySaverModeState::kEnabled
+                                     : perf::MemorySaverModeState::kDisabled));
+    } else if (key == "memory_saver_level" && value.is_int()) {
+      SetInteger(local_state(), perf::kMemorySaverModeAggressiveness,
+                 std::clamp(value.GetInt(), 0, 2));
+    } else if (key == "energy_saver" && value.is_int()) {
+      SetInteger(local_state(), perf::kBatterySaverModeState,
+                 std::clamp(value.GetInt(), 0, 3));
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  bool Command(std::string_view name,
+               const base::Value& value,
+               base::DictValue& reply) override {
+    if (name == "make_default") {
+      base::MakeRefCounted<shell_integration::DefaultBrowserWorker>()
+          ->StartSetAsDefault(base::BindOnce(&General::OnDefaultBrowser,
+                                             weak_factory_.GetWeakPtr()));
+    } else if (name == "startup_add" && value.is_string()) {
+      const GURL url =
+          url_formatter::FixupURL(value.GetString(), std::string());
+      if (!url.is_valid()) {
+        Fail(reply, "That isn’t a web address.");
+        return true;
+      }
+      EditStartupUrls([&](std::vector<GURL>& urls) { urls.push_back(url); });
+    } else if (name == "startup_remove" && value.is_int()) {
+      const size_t index = value.GetInt();
+      EditStartupUrls([&](std::vector<GURL>& urls) {
+        if (index < urls.size()) {
+          urls.erase(urls.begin() + index);
+        }
+      });
+    } else if (name == "startup_use_open") {
+      std::vector<GURL> open;
+      ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+          [&](BrowserWindowInterface* browser) {
+            if (browser->GetProfile() == profile() &&
+                browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
+              TabStripModel* tabs = browser->GetTabStripModel();
+              for (int i = 0; i < tabs->count(); ++i) {
+                const GURL& url = tabs->GetWebContentsAt(i)->GetURL();
+                if (url.SchemeIsHTTPOrHTTPS()) {
+                  open.push_back(url);
+                }
+              }
+            }
+            return true;
+          });
+      EditStartupUrls([&](std::vector<GURL>& urls) { urls = open; });
+    } else if (name == "clear_auto_open") {
+      DownloadPrefs::FromBrowserContext(profile())->ResetAutoOpenByUser();
+    } else if (name == "relaunch") {
+      chrome::AttemptRestart();
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+ private:
+  template <typename Edit>
+  void EditStartupUrls(Edit edit) {
+    SessionStartupPref pref = SessionStartupPref::GetStartupPref(profile());
+    edit(pref.urls);
+    // Adding pages means wanting them at launch.
+    pref.type = SessionStartupPref::URLS;
+    SessionStartupPref::SetStartupPref(profile(), pref);
+  }
+
+  std::string ProfileName() const {
+    if (ProfileAttributesEntry* entry =
+            g_browser_process->profile_manager()
+                ->GetProfileAttributesStorage()
+                .GetProfileAttributesWithPath(profile()->GetPath())) {
+      if (!entry->IsUsingDefaultName()) {
+        return base::UTF16ToUTF8(entry->GetLocalProfileName());
+      }
+    }
+    // Chromium's default ("Your Chromium") says nothing; the person's own
+    // name does.
+    return base::SysNSStringToUTF8(NSFullUserName());
+  }
+
+  void OnDefaultBrowser(shell_integration::DefaultWebClientState state) {
+    default_browser_ = state == shell_integration::IS_DEFAULT ? "yes"
+                       : state == shell_integration::NOT_DEFAULT ||
+                               state == shell_integration::OTHER_MODE_IS_DEFAULT
+                           ? "no"
+                           : "unknown";
+    changed().Run();
+  }
+
+  std::string default_browser_ = "unknown";
+  base::WeakPtrFactory<General> weak_factory_{this};
+};
+
+}  // namespace
+
+std::unique_ptr<Section> MakeGeneral(Profile* profile,
+                                     base::RepeatingClosure changed,
+                                     Section::Emit emit) {
+  return std::make_unique<General>(profile, std::move(changed),
+                                   std::move(emit));
+}
+
+}  // namespace stead::settings

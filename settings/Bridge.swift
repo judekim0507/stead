@@ -40,6 +40,18 @@ public func steadSettingsUpdate(_ json: UnsafePointer<CChar>?) {
     }
 }
 
+/// A reply to a request, or an event outside the snapshot.
+@_cdecl("stead_settings_event_v1")
+public func steadSettingsEvent(_ json: UnsafePointer<CChar>?) {
+    MainActor.assumeIsolated {
+        guard let json,
+              let object = try? JSONSerialization.jsonObject(with: Data(String(cString: json).utf8)),
+              let event = object as? [String: Any]
+        else { return }
+        Store.shared.receive(event)
+    }
+}
+
 /// Closes the window, as when its profile goes away.
 @_cdecl("stead_settings_close_v1")
 public func steadSettingsClose() {
@@ -48,16 +60,21 @@ public func steadSettingsClose() {
     }
 }
 
-struct Snapshot: Decodable {
-    struct Profile: Decodable {
+struct Snapshot: Codable {
+    struct Profile: Codable {
         var name = ""
     }
-    struct Engine: Decodable, Identifiable, Hashable {
+    struct Engine: Codable, Identifiable, Hashable {
         var id: String
         var name: String
         var keyword: String
+        var url = ""
+        var active = true
+        var canEdit = false
+        var canRemove = false
+        var canDefault = false
     }
-    struct Extension: Decodable, Identifiable {
+    struct Extension: Codable, Identifiable {
         var id: String
         var name: String
         var version: String
@@ -66,29 +83,76 @@ struct Snapshot: Decodable {
         var enabled: Bool
         var removable: Bool
     }
+    struct Site: Codable, Identifiable {
+        struct Exception: Codable, Hashable {
+            var pattern: String
+            var secondary = "*"
+            var value: String
+        }
+        var id: String
+        var `default`: String
+        var managed = false
+        var exceptions: [Exception] = []
+    }
 
+    // General
     var profile = Profile()
     var version = ""
     var defaultBrowser = "unknown"
     var startup = "restore"
+    var startupUrls: [String] = []
     var downloadDir = ""
     var askDownload = false
+    var autoOpen = false
+    var confirmQuit = false
+    // System and performance
+    var hardwareAcceleration = true
+    var backgroundApps = false
+    var relaunchNeeded = false
+    var memorySaver = false
+    var memorySaverLevel = 1
+    var energySaver = 1
+    // Appearance
+    var zoom = 100
+    var fontSize = 16
+    var minimumFontSize = 0
+    var fontStandard = ""
+    var fontSerif = ""
+    var fontSans = ""
+    var fontFixed = ""
+    // Search
+    var suggest = true
     var engine = ""
+    var engineManaged = false
     var engines: [Engine] = []
     var siteSearch: [Engine] = []
-    var suggest = true
-    var blockThirdPartyCookies = true
-    var httpsFirst = false
+    // Privacy
     var dnt = false
-    var blockPopups = true
-    var notifications = true
+    var httpsFirst = false
+    var cookies = 1
+    var clearOnExit = false
+    var secureDns = "automatic"
+    var secureDnsTemplates = ""
+    var secureDnsManaged = false
+    var sites: [Site] = []
+    // Passwords and autofill
     var savePasswords = true
     var autosignin = true
     var autofillAddresses = true
     var autofillCards = true
-    var zoom = 100
-    var fontSize = 16
+    // Extensions
     var extensions: [Extension] = []
+
+    func site(_ id: String) -> Site? {
+        sites.first { $0.id == id }
+    }
+}
+
+/// What a request got back: "ok", and "error" when it isn't.
+struct Reply {
+    var ok: Bool
+    var error: String?
+    var values: [String: Any] = [:]
 }
 
 @MainActor
@@ -97,18 +161,64 @@ final class Store: ObservableObject {
 
     @Published var state = Snapshot()
     @Published var loaded = false
+    /// The page on show, which Chromium can also pick (a chrome://settings link).
+    @Published var page: Page = .general
+    /// Within Websites, the permission on show.
+    @Published var site: String?
+    /// Bumped each time browsing data finishes clearing.
+    @Published var cleared = 0
+
     var send: (String) -> Void = { _ in }
+    private var nextRequest = 1
+    private var replies: [Int: [String: Any]] = [:]
+    /// Snapshot keys missing from what Chromium sends keep these values.
+    private let defaults: [String: Any] = {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        guard let data = try? encoder.encode(Snapshot()),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [:] }
+        return object
+    }()
 
     func load(_ json: UnsafePointer<CChar>?) {
-        guard let json else { return }
+        guard let json,
+              let incoming = try? JSONSerialization.jsonObject(
+                  with: Data(String(cString: json).utf8)) as? [String: Any]
+        else { return }
+        let merged = defaults.merging(incoming) { $1 }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         do {
-            state = try decoder.decode(Snapshot.self, from: Data(String(cString: json).utf8))
+            let data = try JSONSerialization.data(withJSONObject: merged)
+            state = try decoder.decode(Snapshot.self, from: data)
             loaded = true
         } catch {
             NSLog("Stead settings: unreadable snapshot: \(error)")
         }
+    }
+
+    func receive(_ event: [String: Any]) {
+        if let id = event["reply"] as? Int {
+            replies[id] = event
+            return
+        }
+        switch event["event"] as? String {
+        case "page":
+            if let target = event["page"] as? String { show(target) }
+        case "cleared":
+            cleared += 1
+        default:
+            break
+        }
+    }
+
+    /// Shows a page by name: "search", or "sites/location" for a permission.
+    func show(_ target: String) {
+        let parts = target.split(separator: "/", maxSplits: 1).map(String.init)
+        guard let first = parts.first, let page = Page(rawValue: first) else { return }
+        self.page = page
+        site = page == .sites && parts.count > 1 ? parts[1] : nil
     }
 
     /// Changes one value; Chromium answers with a new snapshot.
@@ -118,6 +228,21 @@ final class Store: ObservableObject {
 
     func command(_ name: String, _ value: Any = "") {
         post(["command": name, "value": value])
+    }
+
+    /// Sends a command and waits for its reply, which Chromium gives before
+    /// the call returns.
+    @discardableResult
+    func request(_ name: String, _ value: Any = "") -> Reply {
+        let id = nextRequest
+        nextRequest += 1
+        post(["command": name, "value": value, "id": id])
+        guard let reply = replies.removeValue(forKey: id) else {
+            return Reply(ok: false, error: "Stead didn’t answer.")
+        }
+        return Reply(
+            ok: reply["ok"] as? Bool ?? false, error: reply["error"] as? String,
+            values: reply)
     }
 
     func open(_ url: String) {

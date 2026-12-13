@@ -1,0 +1,314 @@
+// Copyright 2026 The Stead Authors
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import AppKit
+import SwiftUI
+
+enum Page: String, CaseIterable, Identifiable {
+    case general, appearance, search, privacy, sites, passwords, extensions, system, about
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .appearance: "Appearance"
+        case .search: "Search"
+        case .privacy: "Privacy & Security"
+        case .sites: "Websites"
+        case .passwords: "Passwords & Autofill"
+        case .extensions: "Extensions"
+        case .system: "System"
+        case .about: "About Stead"
+        }
+    }
+
+    /// The sidebar's shorter name.
+    var label: String {
+        switch self {
+        case .privacy: "Privacy"
+        case .passwords: "Passwords"
+        case .about: "About"
+        default: title
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape.fill"
+        case .appearance: "textformat.size"
+        case .search: "magnifyingglass"
+        case .privacy: "hand.raised.fill"
+        case .sites: "globe"
+        case .passwords: "key.fill"
+        case .extensions: "puzzlepiece.extension.fill"
+        case .system: "cpu"
+        case .about: "info"
+        }
+    }
+
+    /// What a search in the sidebar finds the page by, besides its name.
+    var keywords: [String] {
+        switch self {
+        case .general:
+            ["default browser", "startup", "launch", "restore", "pages", "downloads", "folder",
+             "quit", "open files"]
+        case .appearance: ["zoom", "font", "text size", "minimum", "serif", "monospace", "typeface"]
+        case .search:
+            ["search engine", "google", "duckduckgo", "suggestions", "site search", "keyword",
+             "shortcut", "tab"]
+        case .privacy:
+            ["cookies", "tracking", "https", "secure", "do not track", "dns", "doh", "clear",
+             "history", "cache", "browsing data", "certificates", "keychain"]
+        case .sites:
+            ["permissions", "site settings", "location", "camera", "microphone", "notifications",
+             "javascript", "images", "pop-ups", "popups", "sound", "clipboard", "usb", "bluetooth",
+             "midi", "ads", "downloads", "sensors"] + SiteKind.all.map { $0.title.lowercased() }
+        case .passwords: ["passwords", "autofill", "addresses", "payment", "cards", "sign in"]
+        case .extensions: ["extensions", "add-ons", "web store", "ublock"]
+        case .system:
+            ["hardware acceleration", "gpu", "proxy", "network", "background", "memory saver",
+             "energy saver", "battery", "performance", "relaunch"]
+        case .about: ["version", "chromium", "licenses", "update"]
+        }
+    }
+
+    func matches(_ query: String) -> Bool {
+        let query = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return query.isEmpty || title.lowercased().contains(query)
+            || keywords.contains { $0.contains(query) }
+    }
+
+    static let groups: [(String?, [Page])] = [
+        (nil, [.general, .appearance, .search]),
+        ("Privacy & Security", [.privacy, .sites, .passwords]),
+        ("Stead", [.extensions, .system, .about]),
+    ]
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var store: Store
+    @State private var query = ""
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Sidebar(query: $query)
+                .frame(width: 216)
+            Detail()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .ignoresSafeArea()
+        .onChange(of: store.page, initial: true) { _, page in
+            SettingsWindow.shared.retitle(page.title)
+        }
+    }
+}
+
+// MARK: - Sidebar
+
+private struct Sidebar: View {
+    @EnvironmentObject var store: Store
+    @Binding var query: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: SettingsWindow.titlebar)
+            SearchField(text: $query)
+                .padding(.horizontal, 10)
+            ProfileCard(name: store.state.profile.name) {
+                store.open("chrome://settings/manageProfile")
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Page.groups.indices, id: \.self) { index in
+                        let (header, pages) = Page.groups[index]
+                        let shown = pages.filter { $0.matches(query) }
+                        if !shown.isEmpty {
+                            if let header {
+                                Text(header)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.leading, 6)
+                                    .padding(.top, 14)
+                                    .padding(.bottom, 4)
+                            }
+                            ForEach(shown) { item in
+                                SidebarRow(page: item, selected: item == store.page) {
+                                    store.page = item
+                                    store.site = nil
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 12)
+            }
+            .scrollIndicators(.never)
+            .onChange(of: query) { _, query in
+                // Searching shows the first page that matches.
+                if !store.page.matches(query),
+                   let first = Page.allCases.first(where: { $0.matches(query) })
+                {
+                    store.page = first
+                    store.site = nil
+                }
+            }
+        }
+        .background(VisualEffect(material: .sidebar).ignoresSafeArea())
+    }
+}
+
+private struct SearchField: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("Search", text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .focused($focused)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .background(Capsule().fill(Color.primary.opacity(0.07)))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(focused ? 0.25 : 0.06), lineWidth: 1))
+    }
+}
+
+private struct ProfileCard: View {
+    let name: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                ZStack {
+                    Circle().fill(
+                        LinearGradient(
+                            colors: [Color(white: 0.52), Color(white: 0.32)],
+                            startPoint: .top, endPoint: .bottom))
+                    Text(String(name.first ?? "S").uppercased())
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 28, height: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name.isEmpty ? "Profile" : name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text("Stead profile")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.primary.opacity(hover ? 0.1 : 0.06)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+private struct SidebarRow: View {
+    let page: Page
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Tile(symbol: page.symbol, size: 20)
+                Text(page.label)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Color.primary.opacity(0.11) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Detail
+
+private struct Detail: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        let kind = store.page == .sites ? store.site.flatMap(SiteKind.named) : nil
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                if let kind {
+                    Button {
+                        store.site = nil
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Websites")
+                    Tile(symbol: kind.symbol, size: 24)
+                    Text(kind.title)
+                        .font(.system(size: 15, weight: .bold))
+                } else {
+                    Tile(symbol: store.page.symbol, size: 24)
+                    Text(store.page.title)
+                        .font(.system(size: 15, weight: .bold))
+                }
+                Spacer()
+            }
+            .padding(.leading, kind == nil ? 22 : 14)
+            .frame(height: SettingsWindow.titlebar)
+            Group {
+                switch store.page {
+                case .general: GeneralPage()
+                case .appearance: AppearancePage()
+                case .search: SearchPage()
+                case .privacy: PrivacyPage()
+                case .sites:
+                    if let kind { SiteDetailPage(kind: kind) } else { SitesPage() }
+                case .passwords: PasswordsPage()
+                case .extensions: ExtensionsPage()
+                case .system: SystemPage()
+                case .about: AboutPage()
+                }
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.top, 0, for: .scrollContent)
+        }
+    }
+}

@@ -9,7 +9,7 @@ xcrun swiftc -emit-library -O -parse-as-library -swift-version 5 \
     -module-name SteadSettings -target arm64-apple-macos14.0 \
     -module-cache-path target/settings/cache \
     -Xlinker -install_name -Xlinker @rpath/libstead_settings.dylib \
-    settings/*.swift -o "$out"
+    $(find settings -name "*.swift" | sort) -o "$out"
 for symbol in stead_settings_show_v1 stead_settings_update_v1 stead_settings_close_v1; do
     /usr/bin/nm -gjU "$out" | grep -Fxq "_$symbol" || { echo "stead-settings: missing $symbol" >&2; exit 1; }
 done
