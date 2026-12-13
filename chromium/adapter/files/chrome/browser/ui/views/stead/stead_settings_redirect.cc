@@ -1,0 +1,192 @@
+// Copyright 2026 The Stead Authors
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#include "chrome/browser/ui/views/stead/stead_settings_redirect.h"
+
+#include <memory>
+#include <string_view>
+#include <utility>
+
+#include "base/containers/fixed_flat_map.h"
+#include "base/functional/bind.h"
+#include "base/strings/string_util.h"
+#include "base/task/single_thread_task_runner.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/views/stead/stead_settings.h"
+#include "chrome/browser/ui/views/stead/stead_shell_library.h"
+#include "chrome/common/webui_url_constants.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/navigation_throttle.h"
+#include "content/public/browser/navigation_throttle_registry.h"
+#include "content/public/browser/restore_type.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/common/url_constants.h"
+#include "url/gurl.h"
+
+namespace stead {
+
+namespace {
+
+// chrome://settings/content/<name> to the window's Websites pages.
+constexpr auto kSites = base::MakeFixedFlatMap<std::string_view,
+                                               std::string_view>({
+    {"ads", "ads"},
+    {"ar", "ar"},
+    {"autoPictureInPicture", "auto_pip"},
+    {"automaticDownloads", "downloads"},
+    {"backgroundSync", "background_sync"},
+    {"bluetoothDevices", "bluetooth"},
+    {"camera", "camera"},
+    {"clipboard", "clipboard"},
+    {"federatedIdentityApi", "sign_in"},
+    {"filesystem", "file_editing"},
+    {"hidDevices", "hid"},
+    {"idleDetection", "idle"},
+    {"images", "images"},
+    {"insecureContent", "insecure_content"},
+    {"javascript", "javascript"},
+    {"keyboardLock", "keyboard_lock"},
+    {"localFonts", "fonts"},
+    {"localNetworkAccess", "local_network"},
+    {"location", "location"},
+    {"microphone", "microphone"},
+    {"midiDevices", "midi"},
+    {"notifications", "notifications"},
+    {"paymentHandler", "payment_handlers"},
+    {"pointerLock", "pointer_lock"},
+    {"popups", "popups"},
+    {"sensors", "sensors"},
+    {"serialPorts", "serial"},
+    {"sound", "sound"},
+    {"usbDevices", "usb"},
+    {"vr", "vr"},
+    {"windowManagement", "window_management"},
+});
+
+// The first part of a settings path to the window's page.
+constexpr auto kPages = base::MakeFixedFlatMap<std::string_view,
+                                               std::string_view>({
+    {"", "general"},
+    {"accessibility", "appearance"},
+    {"addresses", "autofill"},
+    {"appearance", "appearance"},
+    {"autofill", "autofill"},
+    {"clearBrowserData", "privacy/clear"},
+    {"contactInfo", "autofill"},
+    {"content", "sites"},
+    {"cookies", "privacy"},
+    {"defaultBrowser", "general"},
+    {"downloads", "general"},
+    {"fonts", "appearance"},
+    {"help", "about"},
+    {"importData", "general"},
+    {"languages", "general"},
+    {"manageProfile", "general"},
+    {"onStartup", "general"},
+    {"passkeys", "passwords"},
+    {"passwords", "passwords"},
+    {"payments", "autofill"},
+    {"people", "general"},
+    {"performance", "system"},
+    {"privacy", "privacy"},
+    {"reset", "system"},
+    {"resetProfileSettings", "system"},
+    {"search", "search"},
+    {"searchEngines", "search"},
+    {"security", "privacy"},
+    {"system", "system"},
+});
+
+class NativeSettingsThrottle : public content::NavigationThrottle {
+ public:
+  using content::NavigationThrottle::NavigationThrottle;
+
+  ThrottleCheckResult WillStartRequest() override { return Check(); }
+  ThrottleCheckResult WillRedirectRequest() override { return Check(); }
+  const char* GetNameForLogging() override { return "SteadNativeSettings"; }
+
+ private:
+  ThrottleCheckResult Check() {
+    content::NavigationHandle* handle = navigation_handle();
+    std::optional<std::string> page = NativeSettingsPageFor(handle->GetURL());
+    if (!page) {
+      return PROCEED;
+    }
+    content::WebContents* contents = handle->GetWebContents();
+    Profile* profile =
+        Profile::FromBrowserContext(contents->GetBrowserContext());
+    // A tab that has shown nothing yet was opened for this; it goes. So does
+    // one restored from an earlier session, without opening the window: no
+    // one asked for it this time.
+    const bool restored =
+        handle->GetRestoreType() == content::RestoreType::kRestored;
+    content::NavigationEntry* last =
+        contents->GetController().GetLastCommittedEntry();
+    const bool empty = restored || !last || last->IsInitialEntry();
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<Profile> profile, std::string page,
+               base::WeakPtr<content::WebContents> contents, bool empty,
+               bool restored) {
+              if (profile && !restored) {
+                ShowSteadSettings(profile.get(), page);
+              }
+              if (empty && contents) {
+                contents->ClosePage();
+              }
+            },
+            profile->GetWeakPtr(), std::move(*page),
+            contents->GetWeakPtr(), empty, restored));
+    return CANCEL;
+  }
+};
+
+}  // namespace
+
+std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
+  if (!url.SchemeIs(content::kChromeUIScheme) ||
+      url.host() != chrome::kChromeUISettingsHost || !IsSteadShellRequested() ||
+      NativeSettingsFailedToLoad()) {
+    return std::nullopt;
+  }
+  std::string_view path = url.path();
+  path = base::TrimString(path, "/", base::TRIM_ALL);
+  std::string_view first = path.substr(0, path.find('/'));
+  if (first == "content" && first.size() < path.size()) {
+    std::string_view name = path.substr(first.size() + 1);
+    name = name.substr(0, name.find('/'));
+    if (auto it = kSites.find(name); it != kSites.end()) {
+      return "sites/" + std::string(it->second);
+    }
+    return "sites";
+  }
+  if (auto it = kPages.find(first); it != kPages.end()) {
+    return std::string(it->second);
+  }
+  return "general";
+}
+
+bool MaybeShowNativeSettings(Profile* profile, const GURL& url) {
+  std::optional<std::string> page = NativeSettingsPageFor(url);
+  if (!page || !profile) {
+    return false;
+  }
+  ShowSteadSettings(profile, *page);
+  return true;
+}
+
+void MaybeAddNativeSettingsThrottle(
+    content::NavigationThrottleRegistry& registry) {
+  content::NavigationHandle& handle = registry.GetNavigationHandle();
+  if (handle.IsInPrimaryMainFrame() &&
+      NativeSettingsPageFor(handle.GetURL()).has_value()) {
+    registry.AddThrottle(std::make_unique<NativeSettingsThrottle>(registry));
+  }
+}
+
+}  // namespace stead

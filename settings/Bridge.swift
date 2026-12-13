@@ -83,6 +83,43 @@ struct Snapshot: Codable {
         var enabled: Bool
         var removable: Bool
     }
+    struct Password: Codable, Identifiable, Hashable {
+        var id: String
+        var site: String
+        var url: String
+        var username: String
+        var hasNote: Bool
+    }
+    struct Address: Codable, Identifiable, Hashable {
+        struct Fields: Codable, Hashable {
+            var name = ""
+            var company = ""
+            var street = ""
+            var city = ""
+            var state = ""
+            var zip = ""
+            var country = ""
+            var phone = ""
+            var email = ""
+        }
+        var id: String
+        var fields: Fields
+    }
+    struct Card: Codable, Identifiable, Hashable {
+        var id: String
+        var name: String
+        var nickname: String
+        var network: String
+        var lastFour: String
+        var month: Int
+        var year: Int
+        var local: Bool
+        var expired: Bool
+    }
+    struct NeverSaved: Codable, Identifiable, Hashable {
+        var id: String
+        var site: String
+    }
     struct Site: Codable, Identifiable {
         struct Exception: Codable, Hashable {
             var pattern: String
@@ -140,6 +177,12 @@ struct Snapshot: Codable {
     var autosignin = true
     var autofillAddresses = true
     var autofillCards = true
+    var passwordsReady = false
+    var passwords: [Password] = []
+    var neverSaved: [NeverSaved] = []
+    var autofillReady = false
+    var addresses: [Address] = []
+    var cards: [Card] = []
     // Extensions
     var extensions: [Extension] = []
 
@@ -165,6 +208,9 @@ final class Store: ObservableObject {
     @Published var page: Page = .general
     /// Within Websites, the permission on show.
     @Published var site: String?
+    /// A sheet a link asked for, such as "clear" on Privacy; the page
+    /// presents it and sets this back to nil.
+    @Published var sheet: String?
     /// Bumped each time browsing data finishes clearing.
     @Published var cleared = 0
 
@@ -219,6 +265,7 @@ final class Store: ObservableObject {
         guard let first = parts.first, let page = Page(rawValue: first) else { return }
         self.page = page
         site = page == .sites && parts.count > 1 ? parts[1] : nil
+        sheet = page != .sites && parts.count > 1 ? parts[1] : nil
     }
 
     /// Changes one value; Chromium answers with a new snapshot.

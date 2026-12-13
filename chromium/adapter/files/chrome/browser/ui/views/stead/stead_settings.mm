@@ -334,6 +334,14 @@ void ShowSteadSettings(BrowserWindowInterface* browser, std::string_view page) {
   ShowSteadSettings(browser->GetProfile(), page);
 }
 
+namespace {
+bool g_failed_to_load = false;
+}  // namespace
+
+bool NativeSettingsFailedToLoad() {
+  return g_failed_to_load;
+}
+
 void ShowSteadSettings(Profile* profile, std::string_view page) {
   const base::FilePath path = profile->GetOriginalProfile()->GetPath();
   LoadSettingsLibrary(base::BindOnce(
@@ -345,7 +353,11 @@ void ShowSteadSettings(Profile* profile, std::string_view page) {
         }
         if (api) {
           SettingsController::Get().Show(api, profile, page);
-        } else if (BrowserWindowInterface* browser = FindBrowser(profile)) {
+          return;
+        }
+        // Chromium's own page, which no longer redirects here.
+        g_failed_to_load = true;
+        if (BrowserWindowInterface* browser = FindBrowser(profile)) {
           chrome::ShowSettings(browser);
         } else {
           ShowSingletonTab(profile, GURL("chrome://settings"));

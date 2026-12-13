@@ -23,6 +23,10 @@ void ShowSteadSettings(BrowserWindowInterface* browser,
                        std::string_view page = {});
 void ShowSteadSettings(Profile* profile, std::string_view page = {});
 
+// True once the window's library failed to load, when chrome://settings is
+// Chromium's page again.
+bool NativeSettingsFailedToLoad();
+
 }  // namespace stead
 
 #endif  // CHROME_BROWSER_UI_VIEWS_STEAD_STEAD_SETTINGS_H_

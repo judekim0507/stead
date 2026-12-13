@@ -119,7 +119,8 @@ Sections MakeSections(Profile* profile,
                       Section::Emit emit) {
   Sections sections;
   for (auto* make : {&MakeGeneral, &MakeAppearance, &MakeSearch, &MakePrivacy,
-                     &MakeSites, &MakeExtensions, &MakePasswords}) {
+                     &MakeSites, &MakeExtensions, &MakePasswords,
+                     &MakeAutofill}) {
     sections.push_back(make(profile, changed, emit));
   }
   return sections;

@@ -254,7 +254,9 @@ func confirm(
     let done: (NSApplication.ModalResponse) -> Void = { response in
         if response == .alertFirstButtonReturn { action() }
     }
-    if let window = SettingsWindow.shared.current {
+    if var window = SettingsWindow.shared.current {
+        // Over an open sheet, AppKit would queue the alert until it closes.
+        while let sheet = window.attachedSheet { window = sheet }
         alert.beginSheetModal(for: window, completionHandler: done)
     } else {
         done(alert.runModal())

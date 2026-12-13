@@ -7,7 +7,7 @@ import AppKit
 import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
-    case general, appearance, search, privacy, sites, passwords, extensions, system, about
+    case general, appearance, search, privacy, sites, passwords, autofill, extensions, system, about
 
     var id: String { rawValue }
 
@@ -18,7 +18,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .search: "Search"
         case .privacy: "Privacy & Security"
         case .sites: "Websites"
-        case .passwords: "Passwords & Autofill"
+        case .passwords: "Passwords"
+        case .autofill: "Autofill"
         case .extensions: "Extensions"
         case .system: "System"
         case .about: "About Stead"
@@ -29,7 +30,6 @@ enum Page: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .privacy: "Privacy"
-        case .passwords: "Passwords"
         case .about: "About"
         default: title
         }
@@ -43,6 +43,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .privacy: "hand.raised.fill"
         case .sites: "globe"
         case .passwords: "key.fill"
+        case .autofill: "creditcard.fill"
         case .extensions: "puzzlepiece.extension.fill"
         case .system: "cpu"
         case .about: "info"
@@ -66,7 +67,9 @@ enum Page: String, CaseIterable, Identifiable {
             ["permissions", "site settings", "location", "camera", "microphone", "notifications",
              "javascript", "images", "pop-ups", "popups", "sound", "clipboard", "usb", "bluetooth",
              "midi", "ads", "downloads", "sensors"] + SiteKind.all.map { $0.title.lowercased() }
-        case .passwords: ["passwords", "autofill", "addresses", "payment", "cards", "sign in"]
+        case .passwords: ["passwords", "sign in", "username", "login", "never saved"]
+        case .autofill:
+            ["autofill", "addresses", "payment", "cards", "credit card", "phone", "email"]
         case .extensions: ["extensions", "add-ons", "web store", "ublock"]
         case .system:
             ["hardware acceleration", "gpu", "proxy", "network", "background", "memory saver",
@@ -83,7 +86,7 @@ enum Page: String, CaseIterable, Identifiable {
 
     static let groups: [(String?, [Page])] = [
         (nil, [.general, .appearance, .search]),
-        ("Privacy & Security", [.privacy, .sites, .passwords]),
+        ("Privacy & Security", [.privacy, .sites, .passwords, .autofill]),
         ("Stead", [.extensions, .system, .about]),
     ]
 }
@@ -112,18 +115,18 @@ struct SettingsView: View {
 private struct Sidebar: View {
     @EnvironmentObject var store: Store
     @Binding var query: String
+    @State private var renaming = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: SettingsWindow.titlebar)
             SearchField(text: $query)
                 .padding(.horizontal, 10)
-            ProfileCard(name: store.state.profile.name) {
-                store.open("chrome://settings/manageProfile")
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            ProfileCard(name: store.state.profile.name) { renaming = true }
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+                .sheet(isPresented: $renaming) { RenameProfile(shown: $renaming) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Page.groups.indices, id: \.self) { index in
@@ -235,6 +238,30 @@ private struct ProfileCard: View {
     }
 }
 
+private struct RenameProfile: View {
+    @EnvironmentObject var store: Store
+    @Binding var shown: Bool
+    @State private var name = ""
+    @State private var error: String?
+
+    var body: some View {
+        SheetForm(
+            title: "Profile Name",
+            message: "Stead shows it in the menu bar and the Profiles menu.",
+            confirm: "Rename", error: error,
+            canConfirm: !name.trimmingCharacters(in: .whitespaces).isEmpty,
+            cancel: { shown = false },
+            done: {
+                let reply = store.request("profile_rename", name)
+                if reply.ok { shown = false } else { error = reply.error }
+            }
+        ) {
+            SheetField(label: "Name", text: $name)
+        }
+        .onAppear { name = store.state.profile.name }
+    }
+}
+
 private struct SidebarRow: View {
     let page: Page
     let selected: Bool
@@ -301,6 +328,7 @@ private struct Detail: View {
                 case .sites:
                     if let kind { SiteDetailPage(kind: kind) } else { SitesPage() }
                 case .passwords: PasswordsPage()
+                case .autofill: AutofillPage()
                 case .extensions: ExtensionsPage()
                 case .system: SystemPage()
                 case .about: AboutPage()

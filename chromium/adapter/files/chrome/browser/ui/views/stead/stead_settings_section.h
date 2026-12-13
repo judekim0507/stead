@@ -112,6 +112,7 @@ STEAD_SECTION(Privacy);
 STEAD_SECTION(Sites);
 STEAD_SECTION(Extensions);
 STEAD_SECTION(Passwords);
+STEAD_SECTION(Autofill);
 #undef STEAD_SECTION
 
 }  // namespace stead::settings

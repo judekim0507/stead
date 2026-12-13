@@ -16,6 +16,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/version_info/version_info.h"
@@ -209,6 +210,16 @@ class General : public Section {
             return true;
           });
       EditStartupUrls([&](std::vector<GURL>& urls) { urls = open; });
+    } else if (name == "profile_rename" && value.is_string()) {
+      const std::u16string name16 = base::CollapseWhitespace(
+          base::UTF8ToUTF16(value.GetString()), false);
+      ProfileAttributesEntry* entry = Attributes();
+      if (name16.empty() || !entry) {
+        Fail(reply, "Give the profile a name.");
+        return true;
+      }
+      entry->SetLocalProfileName(name16, /*is_default_name=*/false);
+      changed();
     } else if (name == "clear_auto_open") {
       DownloadPrefs::FromBrowserContext(profile())->ResetAutoOpenByUser();
     } else if (name == "relaunch") {
@@ -229,11 +240,14 @@ class General : public Section {
     SessionStartupPref::SetStartupPref(profile(), pref);
   }
 
+  ProfileAttributesEntry* Attributes() const {
+    return g_browser_process->profile_manager()
+        ->GetProfileAttributesStorage()
+        .GetProfileAttributesWithPath(profile()->GetPath());
+  }
+
   std::string ProfileName() const {
-    if (ProfileAttributesEntry* entry =
-            g_browser_process->profile_manager()
-                ->GetProfileAttributesStorage()
-                .GetProfileAttributesWithPath(profile()->GetPath())) {
+    if (ProfileAttributesEntry* entry = Attributes()) {
       if (!entry->IsUsingDefaultName()) {
         return base::UTF16ToUTF8(entry->GetLocalProfileName());
       }

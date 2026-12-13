@@ -52,6 +52,15 @@ struct PrivacyPage: View {
         .sheet(isPresented: $clearing) {
             ClearData(shown: $clearing)
         }
+        .onAppear(perform: presentAsked)
+        .onChange(of: store.sheet) { _, _ in presentAsked() }
+    }
+
+    private func presentAsked() {
+        if store.sheet == "clear" {
+            store.sheet = nil
+            clearing = true
+        }
     }
 }
 

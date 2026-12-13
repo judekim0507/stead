@@ -1,0 +1,46 @@
+--- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
++++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+@@ -171,6 +171,7 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/mac/auth_session_request.h"
++#include "chrome/browser/ui/views/stead/stead_settings_redirect.h"
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ #if BUILDFLAG(ENABLE_OFFLINE_PAGES)
+@@ -542,6 +543,8 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+   MaybeCreateAndAddAuthSessionNavigationThrottle(registry);
++  // Stead: chrome://settings is the native Settings window.
++  stead::MaybeAddNativeSettingsThrottle(registry);
+ #endif
+ 
+   if (profile && profile->GetPrefs()) {
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_settings_redirect.h"
++#endif
++
+ #include <algorithm>
+ #include <memory>
+ #include <optional>
+@@ -736,6 +740,13 @@
+     return nullptr;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  // Stead: settings open in the native window, never in a tab.
++  if (stead::MaybeShowNativeSettings(params->initiating_profile, params->url)) {
++    return nullptr;
++  }
++#endif
++
+   if (params->browser && params->browser->IsDeleteScheduled()) {
+     return nullptr;
+   }
