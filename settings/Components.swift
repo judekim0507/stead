@@ -455,7 +455,7 @@ extension View {
 private struct TitleBar<Bar: View>: ViewModifier {
     let bar: Bar
     /// How far below the bar the blur trails off.
-    private let fade: CGFloat = 26
+    private let fade: CGFloat = 12
 
     func body(content: Content) -> some View {
         content
@@ -464,7 +464,7 @@ private struct TitleBar<Bar: View>: ViewModifier {
                 bar.frame(height: SettingsWindow.titlebar)
                     .frame(maxWidth: .infinity)
                     .background(alignment: .top) {
-                        ProgressiveBlur(solid: SettingsWindow.titlebar - 14, fade: fade + 14)
+                        ProgressiveBlur(solid: SettingsWindow.titlebar - 20, fade: fade + 20)
                             .frame(height: SettingsWindow.titlebar + fade)
                             .allowsHitTesting(false)
                     }

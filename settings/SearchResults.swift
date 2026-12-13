@@ -15,6 +15,7 @@ struct SearchResults: View {
     let results: [SettingsSearch.Result]
     @Binding var selected: Int
     let open: (SettingEntry) -> Void
+    @State private var shownAt = Date()
 
     var body: some View {
         Group {
@@ -28,20 +29,26 @@ struct SearchResults: View {
                                 ResultRow(
                                     entry: result.entry, term: result.term, query: query,
                                     selected: index == selected,
-                                    hover: { if $0 { selected = index } },
+                                    hover: { inside in
+                                        // Rows arriving under a resting pointer don't take it.
+                                        if inside, Date().timeIntervalSince(shownAt) > 0.4 { selected = index }
+                                    },
                                     open: { open(result.entry) })
                             }
                         }
                         .padding(.horizontal, 12)
+                        .padding(.top, 10)
                         .padding(.bottom, 12)
                     }
                     .scrollIndicators(.automatic)
                     .onChange(of: selected) { _, index in
-                        if results.indices.contains(index) { proxy.scrollTo(results[index].id) }
+                        // Centered: an edge would tuck the first row under the title bar.
+                        if results.indices.contains(index) { proxy.scrollTo(results[index].id, anchor: .center) }
                     }
                 }
             }
         }
+        .onChange(of: query, initial: true) { _, _ in shownAt = Date() }
         .titleBar {
             HStack(spacing: 9) {
                 Tile(symbol: "magnifyingglass", size: 24)

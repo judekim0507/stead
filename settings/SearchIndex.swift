@@ -362,7 +362,7 @@ enum SettingsSearch {
         return ranked.filter { result in
             guard result.entry.page == .experiments, !result.entry.isPage else { return true }
             flags += 1
-            return flags <= 5
+            return flags <= 3
         }
     }
 
