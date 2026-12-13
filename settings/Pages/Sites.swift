@@ -15,6 +15,8 @@ struct SiteKind: Identifiable {
     var asks = true
     /// What sites get without asking: "Allowed" reads better than "Ask" here.
     var allowLabel = "Allowed"
+    /// Has a default to choose here; some only keep sites of their own.
+    var hasDefault = true
 
     static func named(_ id: String) -> SiteKind? {
         all.first { $0.id == id }
@@ -46,6 +48,10 @@ struct SiteKind: Identifiable {
                      detail: "Reaching devices on your network, like printers and routers."),
             SiteKind(id: "idle", title: "Your Device Use", symbol: "moon.zzz.fill",
                      detail: "Knowing when you’re away, as chat apps do for your status."),
+            SiteKind(id: "storage_access", title: "Embedded Content", symbol: "square.on.square.dashed",
+                     detail: "Sites inside other sites using what they saved, like a comment box that remembers you."),
+            SiteKind(id: "web_apps", title: "App Installation", symbol: "app.badge.fill",
+                     detail: "Offering to install other sites as apps."),
         ]),
         ("Content", [
             SiteKind(id: "popups", title: "Pop-ups and Redirects", symbol: "rectangle.on.rectangle",
@@ -63,7 +69,13 @@ struct SiteKind: Identifiable {
             SiteKind(id: "auto_pip", title: "Picture in Picture", symbol: "pip.fill",
                      detail: "Floating video when you switch tabs.", asks: false),
             SiteKind(id: "insecure_content", title: "Insecure Content", symbol: "lock.open.fill",
-                     detail: "Loading unencrypted parts of secure pages.", asks: false),
+                     detail: "Loading unencrypted parts of secure pages.", asks: false, hasDefault: false),
+            SiteKind(id: "cookies", title: "Cookies", symbol: "circle.grid.2x2.fill",
+                     detail: "Sites that always or never keep cookies, whatever your privacy settings.",
+                     asks: false, hasDefault: false),
+            SiteKind(id: "auto_fullscreen", title: "Automatic Full Screen", symbol: "arrow.up.left.and.arrow.down.right",
+                     detail: "Going full screen without a click. Blocked unless you allow a site.",
+                     asks: false, hasDefault: false),
         ]),
         ("Devices", [
             SiteKind(id: "usb", title: "USB Devices", symbol: "cable.connector",
@@ -82,6 +94,10 @@ struct SiteKind: Identifiable {
                      detail: "Using VR headsets."),
             SiteKind(id: "ar", title: "Augmented Reality", symbol: "arkit",
                      detail: "Tracking your camera’s position."),
+            SiteKind(id: "hand_tracking", title: "Hand Tracking", symbol: "hand.raised.fill",
+                     detail: "Following your hands, for VR and AR."),
+            SiteKind(id: "web_printing", title: "Printers", symbol: "printer.fill",
+                     detail: "Printing straight to your printers, without the print dialog."),
         ]),
         ("More", [
             SiteKind(id: "file_editing", title: "File Editing", symbol: "doc.badge.gearshape",
@@ -96,6 +112,8 @@ struct SiteKind: Identifiable {
                      detail: "Capturing every key, as games and remote desktops do."),
             SiteKind(id: "pointer_lock", title: "Pointer Lock", symbol: "cursorarrow.square",
                      detail: "Hiding and capturing the pointer, as games do."),
+            SiteKind(id: "surface_control", title: "Shared Tab Control", symbol: "rectangle.on.rectangle.angled",
+                     detail: "Scrolling and zooming a tab you’re sharing, as call apps do."),
             SiteKind(id: "v8_optimizer", title: "JavaScript Optimizer", symbol: "bolt.fill",
                      detail: "Faster JavaScript. Turning it off makes some attacks harder.", asks: false),
         ]),
@@ -127,6 +145,18 @@ struct SitesPage: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                Picker(selection: Binding(
+                    get: { store.state.pdfExternal },
+                    set: { store.set("pdf_external", $0) }
+                )) {
+                    Text("Open in Stead").tag(false)
+                    Text("Download").tag(true)
+                } label: {
+                    HStack(spacing: 10) {
+                        Tile(symbol: "doc.richtext.fill", size: 22)
+                        Text("PDFs")
+                    }
+                }
             }
             ForEach(SiteKind.groups, id: \.0) { group in
                 let kinds = group.1.filter { store.state.site($0.id) != nil }
@@ -274,7 +304,7 @@ private struct SiteKindRow: View {
                     Text("\(count) \(count == 1 ? "site" : "sites")")
                         .foregroundStyle(.tertiary)
                 }
-                Text(summary(site?.default))
+                Text(kind.hasDefault ? summary(site?.default) : "")
                     .foregroundStyle(.secondary)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
@@ -305,7 +335,7 @@ struct SiteDetailPage: View {
         let exceptions = site?.exceptions ?? []
         Form {
             Section {
-                if let site, kind.id != "insecure_content" {
+                if let site, kind.hasDefault {
                     Picker(selection: Binding(
                         get: { site.default },
                         set: { store.request("site_default", ["type": kind.id, "value": $0]) }
@@ -319,10 +349,17 @@ struct SiteDetailPage: View {
                     Labelled(title: kind.title, detail: kind.detail)
                 }
             }
+            let cookies = kind.id == "cookies"
             ExceptionList(
                 kind: kind, title: "Allowed",
-                rules: exceptions.filter { $0.value == "allow" || $0.value == "session" }
+                rules: exceptions.filter { $0.value == "allow" || (!cookies && $0.value == "session") }
             ) { adding = "allow" }
+            if cookies {
+                ExceptionList(
+                    kind: kind, title: "Cleared When You Quit",
+                    rules: exceptions.filter { $0.value == "session" }
+                ) { adding = "session" }
+            }
             ExceptionList(
                 kind: kind, title: "Not Allowed",
                 rules: exceptions.filter { $0.value == "block" }
@@ -410,8 +447,10 @@ private struct AddSite: View {
 
     var body: some View {
         SheetForm(
-            title: value == "allow" ? "Allow a Site" : "Block a Site",
-            message: "\(kind.title) stays \(value == "allow" ? "allowed" : "blocked") for this site, whatever the default.",
+            title: value == "allow" ? "Allow a Site" : value == "session" ? "Clear a Site’s Cookies" : "Block a Site",
+            message: value == "session"
+                ? "This site’s cookies are deleted each time you quit Stead."
+                : "\(kind.title) stays \(value == "allow" ? "allowed" : "blocked") for this site, whatever the default.",
             confirm: "Add", error: error,
             canConfirm: !site.trimmingCharacters(in: .whitespaces).isEmpty,
             cancel: close,

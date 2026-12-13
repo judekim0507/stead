@@ -172,9 +172,16 @@ struct Snapshot: Codable {
     var relaunchNeeded = false
     var memorySaver = false
     var memorySaverLevel = 1
+    var keepActive: [String] = []
     var energySaver = 1
     // Appearance
     var zoom = 100
+    struct ZoomSite: Codable, Hashable, Identifiable {
+        var host: String
+        var zoom: Int
+        var id: String { host }
+    }
+    var zoomSites: [ZoomSite] = []
     var fontSize = 16
     var minimumFontSize = 0
     var fontStandard = ""
@@ -192,15 +199,18 @@ struct Snapshot: Codable {
     var httpsFirst = false
     var cookies = 1
     var clearOnExit = false
+    var preload = false
     var secureDns = "automatic"
     var secureDnsTemplates = ""
     var secureDnsManaged = false
     var sites: [Site] = []
+    var pdfExternal = false
     // Passwords and autofill
     var savePasswords = true
     var autosignin = true
     var autofillAddresses = true
     var autofillCards = true
+    var canMakePayment = true
     var passwordsReady = false
     var passwords: [Password] = []
     var neverSaved: [NeverSaved] = []

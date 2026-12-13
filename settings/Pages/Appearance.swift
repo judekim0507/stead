@@ -48,6 +48,26 @@ struct AppearancePage: View {
                     Labelled(title: "Smallest text", detail: "Text never gets smaller than this.")
                 }
             }
+            if !store.state.zoomSites.isEmpty {
+                Section(header: Header("Zoomed Sites")) {
+                    ForEach(store.state.zoomSites) { site in
+                        LabeledContent {
+                            HStack(spacing: 10) {
+                                Text("\(site.zoom)%")
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                RemoveButton(help: "Use the default zoom on \(site.host)") {
+                                    store.request("zoom_site_remove", site.host)
+                                }
+                            }
+                        } label: {
+                            Text(site.host)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+            }
             Section {
                 FontRow(title: "Standard", path: \.fontStandard, key: "font_standard")
                 FontRow(title: "Serif", path: \.fontSerif, key: "font_serif")

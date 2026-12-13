@@ -45,7 +45,9 @@ constexpr auto kSites = base::MakeFixedFlatMap<std::string_view,
     {"camera", "camera"},
     {"clipboard", "clipboard"},
     {"federatedIdentityApi", "sign_in"},
+    {"automaticFullScreen", "auto_fullscreen"},
     {"filesystem", "file_editing"},
+    {"handTracking", "hand_tracking"},
     {"hidDevices", "hid"},
     {"idleDetection", "idle"},
     {"images", "images"},
@@ -53,6 +55,7 @@ constexpr auto kSites = base::MakeFixedFlatMap<std::string_view,
     {"javascript", "javascript"},
     {"keyboardLock", "keyboard_lock"},
     {"localFonts", "fonts"},
+    {"localNetwork", "local_network"},
     {"localNetworkAccess", "local_network"},
     {"location", "location"},
     {"microphone", "microphone"},
@@ -63,9 +66,13 @@ constexpr auto kSites = base::MakeFixedFlatMap<std::string_view,
     {"popups", "popups"},
     {"sensors", "sensors"},
     {"serialPorts", "serial"},
+    {"storageAccess", "storage_access"},
     {"sound", "sound"},
     {"usbDevices", "usb"},
+    {"v8", "v8_optimizer"},
     {"vr", "vr"},
+    {"webAppInstallation", "web_apps"},
+    {"webPrinting", "web_printing"},
     {"windowManagement", "window_management"},
 });
 
@@ -184,6 +191,9 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
     name = name.substr(0, name.find('/'));
     if (name == "all" || name == "siteData") {
       return "sites/data";
+    }
+    if (name == "zoomLevels") {
+      return "appearance";
     }
     if (auto it = kSites.find(name); it != kSites.end()) {
       return "sites/" + std::string(it->second);

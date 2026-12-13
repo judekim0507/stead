@@ -96,6 +96,7 @@ source_set("stead") {
     "//components/password_manager/core/browser/form_parsing",
     "//components/search_engines",
     "//components/spellcheck/browser",
+    "//components/url_matcher",
     "//third_party/blink/public/common",
     "//third_party/metrics_proto",
     "//chrome/browser/ui:browser_commands",

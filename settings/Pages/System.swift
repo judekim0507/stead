@@ -7,6 +7,7 @@ import SwiftUI
 
 struct SystemPage: View {
     @EnvironmentObject var store: Store
+    @State private var addingSite = false
 
     var body: some View {
         Form {
@@ -24,6 +25,24 @@ struct SystemPage: View {
                         Labelled(
                             title: "Free memory",
                             detail: "Maximum frees it soonest, so more tabs reload.")
+                    }
+                }
+                if store.state.memorySaver {
+                    ForEach(store.state.keepActive, id: \.self) { site in
+                        LabeledContent {
+                            RemoveButton(help: "Let Memory Saver free \(site)") {
+                                store.request("keep_active_remove", site)
+                            }
+                        } label: {
+                            Label(site, systemImage: "pin.fill")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    HStack {
+                        Button("Keep a Site Active…") { addingSite = true }
+                            .help("Memory Saver never frees this site’s tabs.")
+                        Spacer()
                     }
                 }
                 Picker(selection: store.binding(\.energySaver, "energy_saver")) {
@@ -80,6 +99,9 @@ struct SystemPage: View {
         }
         .onAppear(perform: presentAsked)
         .onChange(of: store.sheet) { _, _ in presentAsked() }
+        .sheet(isPresented: $addingSite) {
+            KeepActiveSheet { addingSite = false }
+        }
     }
 
     /// chrome://settings/resetProfileSettings asks for the reset straight away.
@@ -92,6 +114,30 @@ struct SystemPage: View {
                 "Extensions are turned off and cookies are cleared, so you’ll need to sign in to sites again.",
                 button: "Reset"
             ) { store.command("reset_settings") }
+        }
+    }
+}
+
+/// A site Memory Saver should never free.
+private struct KeepActiveSheet: View {
+    @EnvironmentObject var store: Store
+    let close: () -> Void
+    @State private var site = ""
+    @State private var error: String?
+
+    var body: some View {
+        SheetForm(
+            title: "Keep a Site Active",
+            message: "Memory Saver never frees this site’s tabs, so they never reload.",
+            confirm: "Add", error: error,
+            canConfirm: !site.trimmingCharacters(in: .whitespaces).isEmpty,
+            cancel: close,
+            done: {
+                let reply = store.request("keep_active_add", site)
+                if reply.ok { close() } else { error = reply.error }
+            }
+        ) {
+            SheetField(label: "Site", prompt: "example.com", text: $site)
         }
     }
 }

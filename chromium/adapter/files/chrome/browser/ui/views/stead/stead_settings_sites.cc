@@ -14,6 +14,7 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
+#include "chrome/common/pref_names.h"
 #include "components/content_settings/core/browser/content_settings_info.h"
 #include "components/content_settings/core/browser/content_settings_observer.h"
 #include "components/content_settings/core/browser/content_settings_registry.h"
@@ -61,6 +62,17 @@ constexpr std::pair<std::string_view, ContentSettingsType> kTypes[] = {
     {"keyboard_lock", ContentSettingsType::KEYBOARD_LOCK},
     {"pointer_lock", ContentSettingsType::POINTER_LOCK},
     {"insecure_content", ContentSettingsType::MIXEDSCRIPT},
+    {"cookies", ContentSettingsType::COOKIES},
+    {"storage_access", ContentSettingsType::STORAGE_ACCESS},
+    {"auto_fullscreen", ContentSettingsType::AUTOMATIC_FULLSCREEN},
+    {"web_printing", ContentSettingsType::WEB_PRINTING},
+    {"hand_tracking", ContentSettingsType::HAND_TRACKING},
+    {"surface_control", ContentSettingsType::CAPTURED_SURFACE_CONTROL},
+    {"web_apps", ContentSettingsType::WEB_APP_INSTALLATION},
+};
+
+constexpr BooleanPref kBooleans[] = {
+    {"pdf_external", prefs::kPluginsAlwaysOpenPdfExternally},
 };
 
 const char* Name(ContentSetting setting) {
@@ -82,6 +94,7 @@ std::optional<ContentSetting> Parse(std::string_view name) {
   if (name == "allow") return CONTENT_SETTING_ALLOW;
   if (name == "block") return CONTENT_SETTING_BLOCK;
   if (name == "ask") return CONTENT_SETTING_ASK;
+  if (name == "session") return CONTENT_SETTING_SESSION_ONLY;
   if (name == "default") return CONTENT_SETTING_DEFAULT;
   return std::nullopt;
 }
@@ -109,6 +122,11 @@ class Sites : public Section, public content_settings::Observer {
       : Section(profile, std::move(changed), std::move(emit)),
         map_(HostContentSettingsMapFactory::GetForProfile(profile)) {
     observation_.Observe(map_.get());
+    Watch({prefs::kPluginsAlwaysOpenPdfExternally});
+  }
+
+  bool Set(std::string_view key, const base::Value& value) override {
+    return SetBoolean(prefs(), kBooleans, key, value);
   }
 
   // content_settings::Observer:
@@ -150,6 +168,7 @@ class Sites : public Section, public content_settings::Observer {
                     .Set("exceptions", std::move(exceptions)));
     }
     out.Set("sites", std::move(sites));
+    AddBooleans(prefs(), kBooleans, out);
   }
 
   bool Command(std::string_view name,

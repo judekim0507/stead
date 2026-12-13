@@ -67,7 +67,7 @@ class Privacy : public Section, public content_settings::Observer {
       : Section(profile, std::move(changed), std::move(emit)),
         map_(HostContentSettingsMapFactory::GetForProfile(profile)) {
     Watch({prefs::kEnableDoNotTrack, prefs::kHttpsOnlyModeEnabled,
-           prefs::kCookieControlsMode});
+           prefs::kCookieControlsMode, prefs::kNetworkPredictionOptions});
     WatchLocal({prefs::kDnsOverHttpsMode, prefs::kDnsOverHttpsTemplates});
     observation_.Observe(map_.get());
   }
@@ -87,6 +87,9 @@ class Privacy : public Section, public content_settings::Observer {
     AddBooleans(prefs(), kBooleans, out);
     // 0: allow all, 1: block third-party, 2: block third-party in Incognito.
     out.Set("cookies", prefs()->GetInteger(prefs::kCookieControlsMode));
+    // 2 is off; 0 and the retired 1 and 3 all preload.
+    out.Set("preload",
+            prefs()->GetInteger(prefs::kNetworkPredictionOptions) != 2);
     out.Set("clear_on_exit",
             map_->GetDefaultContentSetting(ContentSettingsType::COOKIES) ==
                 CONTENT_SETTING_SESSION_ONLY);
@@ -103,6 +106,9 @@ class Privacy : public Section, public content_settings::Observer {
     }
     if (key == "cookies" && value.is_int()) {
       SetInteger(prefs(), prefs::kCookieControlsMode, std::clamp(value.GetInt(), 0, 2));
+    } else if (key == "preload" && value.is_bool()) {
+      SetInteger(prefs(), prefs::kNetworkPredictionOptions,
+                 value.GetBool() ? 0 : 2);
     } else if (key == "clear_on_exit" && value.is_bool()) {
       map_->SetDefaultContentSetting(ContentSettingsType::COOKIES,
                                      value.GetBool()

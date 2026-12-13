@@ -3,18 +3,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Appearance: page zoom, text size and the fonts pages fall back to.
+// Appearance: page zoom, the sites zoomed on their own, text size and the
+// fonts pages fall back to.
 
 #include <algorithm>
 #include <cmath>
 #include <utility>
 
 #include "base/callback_list.h"
+#include "base/functional/bind.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 
 namespace stead::settings {
@@ -46,6 +49,29 @@ class Appearance : public Section {
     if (ChromeZoomLevelPrefs* zoom = profile->GetZoomLevelPrefs()) {
       zoom_subscription_ = zoom->RegisterDefaultZoomLevelCallback(this->changed());
     }
+    host_zoom_subscription_ = zoom_map()->AddZoomLevelChangedCallback(
+        base::BindRepeating(
+            [](base::RepeatingClosure changed,
+               const content::HostZoomMap::ZoomLevelChange&) {
+              changed.Run();
+            },
+            this->changed()));
+  }
+
+  bool Command(std::string_view name,
+               const base::Value& value,
+               base::DictValue& reply) override {
+    if (name != "zoom_site_remove") {
+      return false;
+    }
+    if (!value.is_string()) {
+      Fail(reply, "Missing site.");
+      return true;
+    }
+    // As Chromium's own list does: the site goes back to the default zoom.
+    zoom_map()->SetZoomLevelForHost(value.GetString(),
+                                    zoom_map()->GetDefaultZoomLevel());
+    return true;
   }
 
   void Add(base::DictValue& out) override {
@@ -62,6 +88,25 @@ class Appearance : public Section {
       out.Set(key, prefs()->GetString(path));
     }
     AddBooleans(prefs(), kBooleans, out);
+
+    // Sites zoomed on their own, by host.
+    content::HostZoomMap::ZoomLevelVector levels =
+        zoom_map()->GetAllZoomLevels();
+    std::ranges::sort(levels, {}, &content::HostZoomMap::ZoomLevelChange::host);
+    base::ListValue sites;
+    for (const auto& change : levels) {
+      if (change.mode != content::HostZoomMap::ZOOM_CHANGED_FOR_HOST ||
+          change.host.empty()) {
+        continue;
+      }
+      sites.Append(base::DictValue()
+                       .Set("host", change.host)
+                       .Set("zoom", static_cast<int>(std::lround(
+                                        blink::ZoomLevelToZoomFactor(
+                                            change.zoom_level) *
+                                        100))));
+    }
+    out.Set("zoom_sites", std::move(sites));
   }
 
   bool Set(std::string_view key, const base::Value& value) override {
@@ -96,7 +141,12 @@ class Appearance : public Section {
   }
 
  private:
+  content::HostZoomMap* zoom_map() {
+    return content::HostZoomMap::GetDefaultForBrowserContext(profile());
+  }
+
   base::CallbackListSubscription zoom_subscription_;
+  base::CallbackListSubscription host_zoom_subscription_;
 };
 
 }  // namespace

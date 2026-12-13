@@ -27,6 +27,10 @@ struct PrivacyPage: View {
                     title: "Clear cookies when you quit",
                     detail: "Sites forget you each time Stead closes, so you sign in again.",
                     path: \.clearOnExit, key: "clear_on_exit")
+                ToggleRow(
+                    title: "Preload pages",
+                    detail: "Faster loading, but sites you might visit learn of it before you do.",
+                    path: \.preload, key: "preload")
             }
             Section(header: Header("Security")) {
                 ToggleRow(

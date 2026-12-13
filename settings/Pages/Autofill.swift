@@ -51,6 +51,10 @@ struct AutofillPage: View {
                 }
                 Button("Add Card…") { addingCard = true }
                     .disabled(!store.state.autofillReady || !store.state.autofillCards)
+                ToggleRow(
+                    title: "Let sites check for saved cards",
+                    detail: "Checkout pages can show faster ways to pay.",
+                    path: \.canMakePayment, key: "can_make_payment")
             } header: {
                 Header("Payment Methods")
             } footer: {

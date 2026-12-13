@@ -45,6 +45,7 @@
 #include "chrome/common/pref_names.h"
 #include "components/language/core/browser/pref_names.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
+#include "components/url_matcher/url_util.h"
 #include "components/spellcheck/browser/pref_names.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -90,7 +91,8 @@ class General : public Section {
            prefs::kDownloadDefaultDirectory, prefs::kDownloadExtensionsToOpen,
            prefs::kRestoreOnStartup, prefs::kURLsToRestoreOnStartup,
            language::prefs::kAcceptLanguages,
-           spellcheck::prefs::kSpellCheckEnable});
+           spellcheck::prefs::kSpellCheckEnable,
+           perf::kTabDiscardingExceptionsWithTime});
     WatchLocal({prefs::kConfirmToQuitEnabled,
                 prefs::kHardwareAccelerationModeEnabled,
 #if BUILDFLAG(ENABLE_BACKGROUND_MODE)
@@ -153,6 +155,13 @@ class General : public Section {
             local_state()->GetInteger(perf::kMemorySaverModeAggressiveness));
     out.Set("energy_saver",
             local_state()->GetInteger(perf::kBatterySaverModeState));
+    // Sites Memory Saver leaves alone, as the dictionary keeps them: sorted.
+    base::ListValue keep_active;
+    for (const auto [site, added] :
+         prefs()->GetDict(perf::kTabDiscardingExceptionsWithTime)) {
+      keep_active.Append(site);
+    }
+    out.Set("keep_active", std::move(keep_active));
 
     base::ListValue languages;
     for (const std::string& code : Languages()) {
@@ -198,7 +207,22 @@ class General : public Section {
   bool Command(std::string_view name,
                const base::Value& value,
                base::DictValue& reply) override {
-    if (name == "make_default") {
+    if (name == "keep_active_add" && value.is_string()) {
+      const std::string site(
+          base::TrimWhitespaceASCII(value.GetString(), base::TRIM_ALL));
+      if (site.empty() ||
+          !url_matcher::util::FilterToComponents(site).has_value()) {
+        Fail(reply, "Enter a site, like example.com.");
+        return true;
+      }
+      perf::AddSiteToTabDiscardExceptionsList(prefs(), site);
+    } else if (name == "keep_active_remove" && value.is_string()) {
+      base::DictValue sites =
+          prefs()->GetDict(perf::kTabDiscardingExceptionsWithTime).Clone();
+      sites.Remove(value.GetString());
+      prefs()->SetDict(perf::kTabDiscardingExceptionsWithTime,
+                       std::move(sites));
+    } else if (name == "make_default") {
       base::MakeRefCounted<shell_integration::DefaultBrowserWorker>()
           ->StartSetAsDefault(base::BindOnce(&General::OnDefaultBrowser,
                                              weak_factory_.GetWeakPtr()));
