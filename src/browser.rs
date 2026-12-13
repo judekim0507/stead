@@ -43,13 +43,23 @@ const TILE_STEP: f32 = TILE_HEIGHT + PINNED_GAP;
 /// Space between the pinned tiles and the divider under them.
 const GRID_BOTTOM: f32 = 10.;
 const TOOLBAR_HEIGHT: f32 = 44.;
-/// The address field, and the suggestions it opens into over the page: as
-/// wide as this at most (Chromium sizes its text field the same).
-const FIELD_HEIGHT: f32 = 36.;
-const PANEL_MAX_WIDTH: f32 = 560.;
-const PANEL_RADIUS: f32 = 14.;
-const SUGGESTION_HEIGHT: f32 = 34.;
-const SUGGESTION_PAD: f32 = 6.;
+/// The command bar (Arc's): a pane of glass floating over the window, the
+/// typed text on its top row (Chromium's field, at the rect reported for it)
+/// and the suggestions under it.
+const BAR_WIDTH: f32 = 640.;
+const BAR_RADIUS: f32 = 18.;
+const BAR_FIELD: f32 = 58.;
+/// The text's left edge, past the search glyph, and its line's height.
+const BAR_TEXT_LEFT: f32 = 52.;
+const BAR_TEXT_HEIGHT: f32 = 24.;
+/// Around the suggestions; their highlight's corners follow the bar's.
+const BAR_PAD: f32 = 8.;
+const SUGGESTION_HEIGHT: f32 = 38.;
+/// Between rows, so neighbouring highlights never touch.
+const SUGGESTION_GAP: f32 = 2.;
+/// Opening eases in; closing gets out of the way faster.
+const BAR_OPEN_OMEGA: f32 = 26.;
+const BAR_CLOSE_OMEGA: f32 = 40.;
 const ROW_HEIGHT: f32 = 36.;
 const ROW_GAP: f32 = 2.;
 const PITCH: f32 = ROW_HEIGHT + ROW_GAP;
@@ -201,7 +211,8 @@ fn suggestions_height(rows: usize) -> f32 {
     if rows == 0 {
         0.
     } else {
-        1. + SUGGESTION_PAD * 2. + rows as f32 * SUGGESTION_HEIGHT
+        1. + BAR_PAD * 2. + rows as f32 * SUGGESTION_HEIGHT
+            + (rows - 1) as f32 * SUGGESTION_GAP
     }
 }
 
@@ -474,12 +485,17 @@ pub struct Browser {
     editing: bool,
     suggestions: Vec<SuggestionRow>,
     highlighted: Option<usize>,
-    /// The suggestions opening over the page (1) or closed (0), and the
-    /// height of their list.
+    /// The command bar open (1) or closed (0), and its list's height.
     panel_t: Spring,
     panel_h: Spring,
-    /// Where Chromium was last told the suggestions are ("" for nowhere).
+    /// Where Chromium was last told the bar is ("" for nowhere).
     panel_sent: String,
+    /// The bar's text (drawn by the shell only while it fades out), whether
+    /// it opens a new tab, and how far the surface reaches left of the window.
+    bar_text: SharedString,
+    bar_new_tab: bool,
+    bar_inset: f32,
+    bar_glass: Option<Rc<Glass>>,
     /// Chromium keeps a single tab strip per window. Space lists are projections
     /// of that order; use native indices for moves across interleaved spaces.
     strip_order: Vec<Id>,
@@ -606,6 +622,14 @@ impl Browser {
                 .map(SuggestionRow::live)
                 .collect();
             self.highlighted = usize::try_from(omnibox.selected).ok();
+            self.bar_text = omnibox.text.into();
+            self.bar_new_tab = omnibox.new_tab;
+            self.bar_inset = omnibox.inset.max(0.);
+            // Opening from closed, the list starts at its size; it only
+            // glides as results come and go.
+            if !self.editing && self.panel_t.value < 0.01 {
+                self.panel_h.snap(suggestions_height(self.suggestions.len()));
+            }
             self.editing = true;
             changed = true;
         } else if self.editing {
@@ -918,9 +942,13 @@ impl Browser {
             editing: false,
             suggestions: Vec::new(),
             highlighted: None,
-            panel_t: Spring::new(0., 30.),
-            panel_h: Spring::new(0., 30.),
+            panel_t: Spring::new(0., BAR_OPEN_OMEGA).with_rest(0.002),
+            panel_h: Spring::new(0., 32.).with_rest(0.1),
             panel_sent: String::new(),
+            bar_text: SharedString::default(),
+            bar_new_tab: false,
+            bar_inset: 0.,
+            bar_glass: None,
             strip_order: Vec::new(),
             reveal_active: false,
             focus: cx.focus_handle(),
@@ -1169,7 +1197,8 @@ impl Browser {
     }
 
     fn new_tab(&mut self, cx: &mut Context<Self>) {
-        if self.command("new", 0, "") {
+        // In Stead a new tab starts as the command bar.
+        if self.command("omnibox", 0, "new-tab") {
             return;
         }
         let mut item = self.new_item(Site::new("New Tab", "", 0x6b7280));
@@ -2018,6 +2047,8 @@ impl Render for Browser {
             self.tab_glass = Glass::new(window, f64::from(ROW_RADIUS)).map(Rc::new);
             self.tile_glass = Glass::new(window, f64::from(TILE_RADIUS)).map(Rc::new);
             self.peer_glass = Glass::new(window, f64::from(ROW_RADIUS)).map(Rc::new);
+            // Above the others: made last, it sits nearest GPUI's view.
+            self.bar_glass = Glass::new(window, f64::from(BAR_RADIUS)).map(Rc::new);
             self._activation = Some(cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.resize = None;
@@ -2032,6 +2063,7 @@ impl Render for Browser {
             .iter()
             .chain(&self.tile_glass)
             .chain(&self.peer_glass)
+            .chain(&self.bar_glass)
         {
             glass.hide();
         }
@@ -2116,12 +2148,16 @@ impl Render for Browser {
         for item in self.pinned.iter_mut().chain(&mut self.tabs) {
             animating |= item.step(dt);
         }
-        self.panel_t.set(if self.editing { 1. } else { 0. });
-        self.panel_h.set(if self.editing {
-            suggestions_height(self.suggestions.len())
+        self.panel_t.set_omega(if self.editing {
+            BAR_OPEN_OMEGA
         } else {
-            0.
+            BAR_CLOSE_OMEGA
         });
+        self.panel_t.set(if self.editing { 1. } else { 0. });
+        // Closing, the bar keeps its size and fades.
+        if self.editing {
+            self.panel_h.set(suggestions_height(self.suggestions.len()));
+        }
         for spring in [
             &mut self.grid_rows,
             &mut self.grid_columns,
@@ -2217,27 +2253,33 @@ impl Render for Browser {
             }
         }
 
-        // The address field opens into its suggestions over the page: from
-        // the field's own size to as wide as the page allows, the list
-        // growing under it as results come in.
-        let field_width = width - INSET * 2.;
-        let panel_width = field_width
-            .max(PANEL_MAX_WIDTH.min(f32::from(window.viewport_size().width) - INSET * 2.));
+        // The command bar: centred on the window (the surface reaches left of
+        // it under a hidden sidebar), a fifth of the way down, its list
+        // growing downward. Chromium learns where it is, where its text goes
+        // and how far it has faded in, for its field to sit in it.
+        let viewport = window.viewport_size();
+        let (surface_w, surface_h) = (f32::from(viewport.width), f32::from(viewport.height));
+        let window_w = (surface_w - self.bar_inset).max(0.);
         let open = self.panel_t.value.clamp(0., 1.);
-        // Chromium passes clicks beside the sidebar through to the page,
-        // except over the suggestions.
-        let sent = if self.editing {
+        let bar_w = BAR_WIDTH.min(window_w - 48.).max(240.).round();
+        let bar_x = (self.bar_inset + (window_w - bar_w) / 2.).round();
+        let bar_y = (surface_h * 0.2).clamp(56., 180.).round();
+        let bar_h = BAR_FIELD + self.panel_h.value.max(0.);
+        let sent = if self.editing || open > 0.001 {
             format!(
-                "{},{},{},{}",
-                sidebar_x + INSET,
-                TOOLBAR_HEIGHT,
-                panel_width,
-                FIELD_HEIGHT + suggestions_height(self.suggestions.len())
+                "{},{},{},{},{},{},{},{},{:.3}",
+                bar_x,
+                bar_y,
+                bar_w,
+                bar_h.round(),
+                bar_x + BAR_TEXT_LEFT,
+                bar_y + ((BAR_FIELD - BAR_TEXT_HEIGHT) / 2.).round(),
+                bar_w - BAR_TEXT_LEFT - 18.,
+                BAR_TEXT_HEIGHT,
+                if self.editing { open } else { 0. },
             )
-        } else if open < 0.001 {
-            String::new()
         } else {
-            self.panel_sent.clone()
+            String::new()
         };
         if sent != self.panel_sent {
             self.command("omnibox-panel", 0, &sent);
@@ -2245,11 +2287,11 @@ impl Render for Browser {
         }
         if !self.editing && open < 0.001 {
             self.suggestions.clear();
+            self.highlighted = None;
         }
         let panel = (self.editing || open > 0.001).then(|| {
-            self.suggestions_panel(
-                sidebar_x + INSET,
-                lerp(field_width, panel_width, open),
+            self.command_bar(
+                Bounds::new(point(px(bar_x), px(bar_y)), gpui::size(px(bar_w), px(bar_h))),
                 open,
                 cx,
             )
@@ -2635,49 +2677,130 @@ impl Browser {
             )
     }
 
-    /// The address field opened into its suggestions. Chromium's text field
-    /// sits over the top row; the rest is ours. `open` is how far it has
-    /// opened, from the field's own size.
-    fn suggestions_panel(
-        &self,
-        left: f32,
-        width: f32,
-        open: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let list = self.panel_h.value.max(0.);
+    /// The command bar over a faint scrim, `open` of the way in. The pane
+    /// grows into place from a touch smaller while its contents fade in a
+    /// beat behind, so the glass leads and the text follows; closing, it all
+    /// goes quicker. Chromium's text field sits over the top row while
+    /// editing; fading out, the shell draws the text in its place.
+    fn command_bar(&self, bar: Bounds<Pixels>, open: f32, cx: &mut Context<Self>) -> AnyElement {
+        let scale = lerp(0.96, 1., open);
+        let (x, y) = (f32::from(bar.origin.x), f32::from(bar.origin.y));
+        let (w, h) = (f32::from(bar.size.width), f32::from(bar.size.height));
+        // Scaled about the text row's middle, where the eye already is.
+        let pivot = (x + w / 2., y + BAR_FIELD / 2.);
+        let shell = Bounds::new(
+            point(
+                px(pivot.0 - (pivot.0 - x) * scale),
+                px(pivot.1 - (pivot.1 - y) * scale),
+            ),
+            gpui::size(px(w * scale), px(h * scale)),
+        );
+        if let Some(glass) = &self.bar_glass {
+            glass.place(shell, shell, open);
+        }
+        let content = ((open - 0.2) / 0.8).clamp(0., 1.);
+        let editing = self.editing;
+        let has_rows = !self.suggestions.is_empty();
+
         div()
-            .id("suggestions")
             .absolute()
-            .left(px(left))
-            .top(px(TOOLBAR_HEIGHT))
-            .w(px(width))
-            .h(px(FIELD_HEIGHT + list))
-            .rounded(px(lerp(TILE_RADIUS, PANEL_RADIUS, open)))
-            .bg(hsla(0., 0., 0.15, 1.))
-            .shadow(lifted(open))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            // Clicks on it stay with it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().h(px(FIELD_HEIGHT)).flex_none())
+            .inset_0()
             .child(
+                // The scrim: the page recedes a little. While editing it takes
+                // every click, and a click on it only closes the bar.
                 div()
-                    .flex_none()
-                    .h(px(1.))
-                    .mx(px(12.))
-                    .bg(white(0.07 * open)),
+                    .id("bar-scrim")
+                    .absolute()
+                    .inset_0()
+                    .bg(black(0.16 * open))
+                    .when(editing, |scrim| {
+                        scrim
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    }),
+            )
+            .child(
+                // The pane: glass under (AppKit's, placed above), a dark veil
+                // over it for white text on any page, a hairline of light at
+                // its edge and a long soft shadow.
+                div()
+                    .absolute()
+                    .left(shell.origin.x)
+                    .top(shell.origin.y)
+                    .w(shell.size.width)
+                    .h(shell.size.height)
+                    .rounded(px(BAR_RADIUS * scale))
+                    .opacity(open)
+                    .bg(if self.bar_glass.is_some() {
+                        hsla(0., 0., 0.07, 0.5)
+                    } else {
+                        hsla(0., 0., 0.12, 0.97)
+                    })
+                    .border_1()
+                    .border_color(white(0.1))
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(24.), black(0.34)).blur_radius(px(64.)),
+                        BoxShadow::new(px(0.), px(4.), black(0.16)).blur_radius(px(12.)),
+                    ]),
             )
             .child(
                 div()
+                    .id("bar")
+                    .absolute()
+                    .left(bar.origin.x)
+                    .top(bar.origin.y)
+                    .w(bar.size.width)
+                    .h(bar.size.height)
+                    .rounded(px(BAR_RADIUS))
+                    .overflow_hidden()
+                    .opacity(content)
                     .flex()
                     .flex_col()
-                    .p(px(SUGGESTION_PAD))
-                    .opacity(((open - 0.3) / 0.7).clamp(0., 1.))
-                    .children(self.suggestions.iter().enumerate().map(|(ix, row)| {
-                        self.suggestion(ix, row, cx)
-                    })),
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(BAR_FIELD))
+                            .relative()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(20.))
+                                    .top(px((BAR_FIELD - 18.) / 2.))
+                                    .child(icon("search", 18.).text_color(white(0.5))),
+                            )
+                            // Fading out, the text Chromium's field showed.
+                            .when(!editing, |row| {
+                                row.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(BAR_TEXT_LEFT + 2.))
+                                        .right(px(18.))
+                                        .top(px(((BAR_FIELD - BAR_TEXT_HEIGHT) / 2.).round()))
+                                        .h(px(BAR_TEXT_HEIGHT))
+                                        .flex()
+                                        .items_center()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_size(px(18.))
+                                        .text_color(white(0.95))
+                                        .child(self.bar_text.clone()),
+                                )
+                            }),
+                    )
+                    .when(has_rows, |bar| {
+                        bar.child(div().flex_none().h(px(1.)).bg(white(0.08)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(SUGGESTION_GAP))
+                                    .p(px(BAR_PAD))
+                                    .children(self.suggestions.iter().enumerate().map(
+                                        |(ix, row)| self.suggestion(ix, row, cx),
+                                    )),
+                            )
+                    }),
             )
             .into_any_element()
     }
@@ -2690,15 +2813,15 @@ impl Browser {
             "tab" => "tab",
             _ => "globe",
         };
-        let icon = match &row.icon {
+        let leading = match &row.icon {
             Some(favicon) => favicon
                 .image()
-                .size(px(16.))
+                .size(px(18.))
                 .flex_none()
-                .rounded(px(3.))
+                .rounded(px(4.))
                 .into_any_element(),
-            None => icon(glyph, 16.)
-                .text_color(white(if highlighted { 0.75 } else { 0.5 }))
+            None => icon(glyph, 18.)
+                .text_color(white(if highlighted { 0.8 } else { 0.5 }))
                 .into_any_element(),
         };
         div()
@@ -2707,11 +2830,12 @@ impl Browser {
             .h(px(SUGGESTION_HEIGHT))
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(8.))
-            .rounded(px(9.))
-            .when(highlighted, |row| row.bg(white(0.09)))
-            .when(!highlighted, |row| row.hover_style(|s| s.bg(white(0.045))))
+            .gap(px(12.))
+            .px(px(12.))
+            // Concentric with the bar's corners.
+            .rounded(px(BAR_RADIUS - BAR_PAD))
+            .when(highlighted, |row| row.bg(white(0.12)))
+            .when(!highlighted, |row| row.hover_style(|s| s.bg(white(0.06))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -2719,7 +2843,7 @@ impl Browser {
                     this.command("suggestion", 0, &ix.to_string());
                 }),
             )
-            .child(icon)
+            .child(leading)
             .child(
                 div()
                     .flex_1()
@@ -2734,8 +2858,9 @@ impl Browser {
                             .flex_shrink(1.)
                             .min_w_0()
                             .truncate()
+                            .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(white(0.92))
+                            .text_color(white(0.94))
                             .child(row.title.clone()),
                     )
                     .when(!row.detail.is_empty(), |text| {
@@ -2744,7 +2869,8 @@ impl Browser {
                                 .flex_shrink(1.)
                                 .min_w(px(40.))
                                 .truncate()
-                                .text_color(white(0.42))
+                                .text_size(px(13.))
+                                .text_color(white(0.45))
                                 .child(row.detail.clone()),
                         )
                     }),
@@ -2753,9 +2879,22 @@ impl Browser {
                 item.child(
                     div()
                         .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
                         .text_size(px(12.))
-                        .text_color(white(0.45))
-                        .child(row.hint.clone()),
+                        .text_color(white(0.5))
+                        .child(row.hint.clone())
+                        .child(
+                            div()
+                                .size(px(20.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(5.))
+                                .bg(white(0.1))
+                                .child(icon("return", 12.).text_color(white(0.7))),
+                        ),
                 )
             })
             .into_any_element()

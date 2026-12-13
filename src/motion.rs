@@ -39,6 +39,12 @@ impl Spring {
         self.velocity = velocity;
     }
 
+    /// Changes the stiffness, keeping the motion under way: an opening and a
+    /// closing need not take the same time.
+    pub fn set_omega(&mut self, omega: f32) {
+        self.omega = omega;
+    }
+
     pub fn set(&mut self, target: f32) {
         self.target = target;
     }

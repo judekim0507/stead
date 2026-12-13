@@ -15,7 +15,14 @@ product_dir='Stead Blue Development'
 
 fail() { printf 'stead-package: %s\n' "$*" >&2; exit 1; }
 read_key() { /usr/bin/plutil -extract "$2" raw "$1"; }
-sign() { /usr/bin/codesign --force --sign - --timestamp=none "$@"; }
+# Sign with a stable identity when there is one: the Keychain then remembers
+# "Always Allow" for Stead's Safe Storage key across rebuilds. An ad-hoc
+# signature changes with every build, so macOS asks again after each one.
+# STEAD_SIGN_IDENTITY=- forces ad hoc.
+identity=${STEAD_SIGN_IDENTITY:-$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null |
+    /usr/bin/awk '/"Apple Development: / { print $2; exit }')}
+identity=${identity:--}
+sign() { /usr/bin/codesign --force --sign "$identity" --timestamp=none "$@"; }
 
 mode=full
 if [[ $# == 1 && $1 == --shell-only ]]; then
@@ -131,4 +138,4 @@ if libc.renamex_np(new, dest, flags) != 0:
     error = ctypes.get_errno()
     raise OSError(error, os.strerror(error), dest)
 PY
-printf 'Packaged %s\n' "$dest"
+printf 'Packaged %s (signed by %s)\n' "$dest" "$([[ $identity == - ]] && echo ad-hoc || echo "$identity")"

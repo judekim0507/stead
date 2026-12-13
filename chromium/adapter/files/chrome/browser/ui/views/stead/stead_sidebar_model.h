@@ -66,9 +66,13 @@ struct WindowSnapshot {
   // The active tab is a search engine's results: its name and the query.
   std::string search_engine;
   std::string search_terms;
-  // While the address field is being edited: its suggestions and the
-  // highlighted one (-1 for none).
+  // While the command bar is open: what is typed, its suggestions and the
+  // highlighted one (-1 for none), whether it opens a new tab, and how far
+  // the shell's surface extends left of the window (a hidden sidebar).
   bool editing = false;
+  std::string text;
+  bool new_tab = false;
+  int inset = 0;
   int highlighted = -1;
   std::vector<SuggestionSnapshot> suggestions;
 
@@ -112,12 +116,19 @@ std::optional<bool> ParsePinned(std::string_view value);
 // non-numeric, non-finite and non-positive values.
 std::optional<int> ParseWidth(std::string_view value);
 
-// "x,y,w,h" in points for "omnibox-panel"; empty for none.
+// For "omnibox-panel", in points from the surface's top-left: the command
+// bar "x,y,w,h", then where its text sits "x,y,w,h", then how far it has
+// faded in (0 to 1). Empty for none.
 struct PanelRect {
   double x = 0;
   double y = 0;
   double width = 0;
   double height = 0;
+  double field_x = 0;
+  double field_y = 0;
+  double field_width = 0;
+  double field_height = 0;
+  double alpha = 0;
 };
 std::optional<PanelRect> ParsePanelRect(std::string_view value);
 

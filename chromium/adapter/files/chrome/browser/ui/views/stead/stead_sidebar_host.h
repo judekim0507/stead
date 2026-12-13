@@ -64,6 +64,9 @@ class SteadSidebarHost : public TabStripModelObserver {
   int width() const { return active_ ? reserved_ : 0; }
 
   void FocusAddress(const std::u16string& text);
+  // Arc's command bar, floating over the window: for the page's address, or
+  // empty for a tab it opens.
+  void OpenCommandBar(bool new_tab, const std::u16string& text = {});
   // Docks the sidebar or sends it away, animated. Away, the pointer at the
   // window's leading edge brings it back over the page, which stays put.
   void SetCollapsed(bool collapsed);
@@ -172,6 +175,10 @@ class SteadSidebarHost : public TabStripModelObserver {
   // sidebar spans the page for them (until the shell has closed them).
   std::unique_ptr<SteadOmnibox> omnibox_;
   bool panel_open_ = false;
+  // The command bar opens a new tab; how far the surface reaches left of the
+  // window, with the sidebar away.
+  bool new_tab_bar_ = false;
+  int bar_inset_ = 0;
 
   bool sync_scheduled_ = false;
   std::string last_json_;

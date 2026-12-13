@@ -93,8 +93,10 @@
 // origin, in this view's points).
 @property(nonatomic) CGFloat sidebarWidth;
 @property(nonatomic) NSRect panelRect;
-// The field's width, from the sidebar's leading inset.
-@property(nonatomic) CGFloat editorWidth;
+// Where the shell draws the command bar's text (top-left origin), and how far
+// the bar has faded in; the field follows both.
+@property(nonatomic) NSRect fieldRect;
+@property(nonatomic) CGFloat barAlpha;
 - (void)editAddress:(NSString*)text;
 - (void)setFieldText:(NSString*)text completion:(NSUInteger)completion;
 - (void)endEditing;
@@ -109,6 +111,12 @@
   // to the page when the window returns, and the field takes it again.
   BOOL _away;
   NSRange _awaySelection;
+  // Resizing a field that is being edited makes AppKit end the edit and
+  // select all again; that is not the user ending it.
+  BOOL _resizing;
+  // Focus taken back recently, against a tug of war with Chromium.
+  NSUInteger _refocuses;
+  CFTimeInterval _refocusWindow;
 }
 @synthesize field = _field;
 @synthesize editor = _editor;
@@ -119,7 +127,8 @@
 @synthesize restorePageFocus = _restorePageFocus;
 @synthesize sidebarWidth = _sidebarWidth;
 @synthesize panelRect = _panelRect;
-@synthesize editorWidth = _editorWidth;
+@synthesize fieldRect = _fieldRect;
+@synthesize barAlpha = _barAlpha;
 
 - (instancetype)initWithFrame:(NSRect)frame {
   if ((self = [super initWithFrame:frame])) {
@@ -133,11 +142,12 @@
   return self;
 }
 
-// The field's frame: over the address field the shell draws, as wide as
-// the suggestions it opens into.
+// The field's frame: where the shell draws the command bar's text.
 - (NSRect)editorFrame {
-  const CGFloat width = std::max(self.editorWidth, self.sidebarWidth - 16);
-  return NSMakeRect(8, NSHeight(self.bounds) - 80, width, 36);
+  const NSRect rect = self.fieldRect;
+  return NSMakeRect(NSMinX(rect),
+                    NSHeight(self.bounds) - NSMinY(rect) - NSHeight(rect),
+                    NSWidth(rect), NSHeight(rect));
 }
 
 // GPUI draws the address control and its suggestions. Only mount an AppKit
@@ -149,9 +159,14 @@
     const NSRect frame = [self editorFrame];
     NSView* editor = [[NSView alloc] initWithFrame:frame];
     editor.autoresizingMask = NSViewMinYMargin;
+    // Shown once the shell has drawn the bar under it.
+    editor.alphaValue = self.barAlpha;
     NSTextField* field = [[NSTextField alloc]
-        initWithFrame:NSMakeRect(10, 9, NSWidth(frame) - 20, 18)];
-    field.autoresizingMask = NSViewWidthSizable;
+        initWithFrame:NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame))];
+    // Sized only in -setFieldRect:, never by a later layout pass: resizing
+    // a field mid-edit ends the edit.
+    editor.autoresizesSubviews = NO;
+    field.autoresizingMask = NSViewNotSizable;
     field.bezeled = NO;
     field.bordered = NO;
     field.drawsBackground = NO;
@@ -162,15 +177,15 @@
     field.lineBreakMode = NSLineBreakByClipping;
     field.allowsEditingTextAttributes = NO;
     field.focusRingType = NSFocusRingTypeNone;
-    field.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    field.textColor = [NSColor colorWithWhite:1 alpha:0.92];
+    field.font = [NSFont systemFontOfSize:18 weight:NSFontWeightRegular];
+    field.textColor = [NSColor colorWithWhite:1 alpha:0.95];
     field.accessibilityLabel = @"Address and search";
     field.placeholderAttributedString = [[NSAttributedString alloc]
-        initWithString:@"Search or enter address"
+        initWithString:@"Search or enter URL"
             attributes:@{
               NSFontAttributeName : field.font,
               NSForegroundColorAttributeName : [NSColor colorWithWhite:1
-                                                                 alpha:0.4],
+                                                                 alpha:0.36],
             }];
     field.delegate = self;
     [editor addSubview:field];
@@ -203,11 +218,29 @@
   [editorView scrollRangeToVisible:NSMakeRange(0, 0)];
 }
 
-- (void)setEditorWidth:(CGFloat)width {
-  _editorWidth = width;
-  if (self.editor) {
-    self.editor.frame = [self editorFrame];
+- (void)setFieldRect:(NSRect)rect {
+  _fieldRect = rect;
+  const NSRect frame = [self editorFrame];
+  if (!self.editor || NSEqualRects(self.editor.frame, frame)) {
+    return;
   }
+  NSText* editor = self.field.currentEditor;
+  const NSRange selection = editor.selectedRange;
+  _resizing = YES;
+  self.editor.frame = frame;
+  self.field.frame = NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame));
+  _resizing = NO;
+  if (editor && self.field.currentEditor) {
+    const NSUInteger length = self.field.currentEditor.string.length;
+    const NSUInteger location = std::min(selection.location, length);
+    self.field.currentEditor.selectedRange = NSMakeRange(
+        location, std::min(selection.length, length - location));
+  }
+}
+
+- (void)setBarAlpha:(CGFloat)alpha {
+  _barAlpha = alpha;
+  self.editor.alphaValue = alpha;
 }
 
 // Replaces the text without it counting as typing, selecting the last
@@ -230,19 +263,34 @@
   if (!self.editor) {
     return;
   }
-  _away = YES;
   NSText* editor = self.field.currentEditor;
-  _awaySelection = editor ? editor.selectedRange
-                          : NSMakeRange(self.field.stringValue.length, 0);
+  if (editor) {
+    _awaySelection = editor.selectedRange;
+  }
+  _away = YES;
 }
 
 - (void)windowDidBecomeKey:(NSNotification*)notification {
-  if (!self.editor || !_away) {
-    return;
+  if (self.editor && _away) {
+    [self refocusSoon];
   }
-  // After Chromium restores its own focus.
+}
+
+// After whatever moved focus is done: the field takes it back, its
+// selection as it was.
+- (void)refocusSoon {
   dispatch_async(dispatch_get_main_queue(), ^{
-    if (!self.editor || !self->_away) {
+    if (!self.editor || !self->_away || !self.window.isKeyWindow) {
+      return;
+    }
+    const CFTimeInterval now = CACurrentMediaTime();
+    if (now - self->_refocusWindow > 1) {
+      self->_refocusWindow = now;
+      self->_refocuses = 0;
+    }
+    if (++self->_refocuses > 8) {
+      // Something keeps taking focus; let it.
+      [self endEditing];
       return;
     }
     self->_away = NO;
@@ -252,9 +300,9 @@
     NSText* editor = self.field.currentEditor;
     const NSUInteger length = editor.string.length;
     const NSRange range = self->_awaySelection;
-    editor.selectedRange = NSMakeRange(
-        std::min(range.location, length),
-        std::min(range.length, length - std::min(range.location, length)));
+    const NSUInteger location = std::min(range.location, length);
+    editor.selectedRange =
+        NSMakeRange(location, std::min(range.length, length - location));
   });
 }
 
@@ -304,12 +352,21 @@
   }
 }
 
+// The bar closes on Esc, Enter, a click outside it or a tab switch, never
+// because focus moved: Chromium moves it as the window loses and regains
+// key status. The field takes it back.
 - (void)controlTextDidEndEditing:(NSNotification*)notification {
-  // Away, the page took focus back for the window; the edit goes on.
-  if (_away) {
+  if (_resizing || !self.editor) {
     return;
   }
-  [self endEditing];
+  NSText* editor = notification.userInfo[@"NSFieldEditor"];
+  if (editor) {
+    _awaySelection = editor.selectedRange;
+  }
+  _away = YES;
+  if (self.window.isKeyWindow) {
+    [self refocusSoon];
+  }
 }
 
 - (BOOL)control:(NSControl*)control
@@ -341,7 +398,12 @@
   NSPoint local = [self convertPoint:point fromView:self.superview];
   if (NSPointInRect(local, self.bounds)) {
     const CGFloat y = NSHeight(self.bounds) - local.y;
-    // Beside the sidebar only the suggestions take clicks.
+    // While the command bar is open, all of it is the bar's: a click
+    // outside it only closes it.
+    if (self.editor) {
+      return [super hitTest:point];
+    }
+    // Beside the sidebar the page takes clicks.
     if (local.x >= self.sidebarWidth &&
         !(self.editor && NSPointInRect(NSMakePoint(local.x, y), self.panelRect)) &&
         !(self.editor && NSPointInRect(local, self.editor.frame))) {
@@ -883,20 +945,20 @@ void SteadSidebarHost::Place() {
   const double shown = objc_->shown.value;
   // The sidebar's leading edge: 0 in place, its width off the window.
   const int sidebar_x = static_cast<int>(std::lround(-width_ * (1 - shown)));
-  const bool out = visible_ && shown > 0.001;
+  // The command bar floats over the whole window, the sidebar in or away.
+  const bool bar = panel_open_ && !client_.IsEmpty();
+  const bool out = (visible_ && shown > 0.001) || bar;
   const int sidebar_width = std::min(width_, client_.width());
+  bar_inset_ = -sidebar_x;
   if (out) {
-    // As wide as the page while the address field's suggestions are open.
     native_host_->SetBoundsRect(
         gfx::Rect(client_.x() + sidebar_x, client_.y(),
-                  panel_open_ ? client_.width() : sidebar_width,
+                  bar ? client_.width() - sidebar_x : sidebar_width,
                   client_.height()));
   }
   native_host_->SetVisible(out);
   SteadSidebarContainerView* container = objc_->container;
   container.sidebarWidth = sidebar_width;
-  // The suggestions' width; the shell draws them the same.
-  container.editorWidth = std::min(560, client_.width() - 16);
   objc_->ground.frame =
       NSMakeRect(0, 0, sidebar_width, NSHeight(container.bounds));
 
@@ -988,7 +1050,8 @@ void SteadSidebarHost::SetCollapsed(bool collapsed) {
 }
 
 void SteadSidebarHost::SetPeeking(bool peeking) {
-  if (!active_ || !collapsed_ || peeking == peeking_) {
+  // The command bar holds the window still.
+  if (!active_ || !collapsed_ || peeking == peeking_ || (peeking && panel_open_)) {
     return;
   }
   peeking_ = peeking;
@@ -1078,6 +1141,13 @@ bool SteadSidebarHost::HandleShortcut(NSEvent* event) {
     }
     return true;
   }
+  // A new tab starts as the command bar; what it opens is the tab.
+  if (flags == NSEventModifierFlagCommand && [key isEqualToString:@"t"]) {
+    if (!event.ARepeat) {
+      OpenCommandBar(/*new_tab=*/true);
+    }
+    return true;
+  }
   if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) &&
       [key isEqualToString:@"c"]) {
     if (!event.ARepeat) {
@@ -1089,24 +1159,26 @@ bool SteadSidebarHost::HandleShortcut(NSEvent* event) {
 }
 
 void SteadSidebarHost::FocusAddress(const std::u16string& text) {
-  if (!active_ || !shell_id_) {
-    return;
-  }
-  if (collapsed_) {
-    focus_after_layout_ = true;
-    SetCollapsed(false);
-    browser_view_->InvalidateLayout();
+  OpenCommandBar(/*new_tab=*/false, text);
+}
+
+void SteadSidebarHost::OpenCommandBar(bool new_tab, const std::u16string& text) {
+  if (!active_ || !shell_id_ || !objc_ || !objc_->container) {
     return;
   }
   content::WebContents* const contents =
       browser_->GetTabStripModel()->GetActiveWebContents();
-  const GURL url = contents ? contents->GetVisibleURL() : GURL();
-  // On a search engine's results, the query to edit, not its address.
-  std::u16string field = text;
+  const GURL url = contents && !new_tab ? contents->GetVisibleURL() : GURL();
+  // The page's address to edit, selected; on a search engine's results, the
+  // query; on a blank page or for a new tab, nothing.
+  std::u16string field;
   std::u16string engine;
   std::u16string terms;
   if (SearchTerms(url, &engine, &terms)) {
     field = terms;
+  } else if (url.is_valid() && !url.IsAboutBlank() &&
+             !(url.SchemeIs("chrome") && url.host() == "newtab")) {
+    field = text.empty() ? base::UTF8ToUTF16(url.spec()) : text;
   }
   if (!omnibox_) {
     omnibox_ = std::make_unique<SteadOmnibox>(
@@ -1114,13 +1186,22 @@ void SteadSidebarHost::FocusAddress(const std::u16string& text) {
         base::BindRepeating(&SteadSidebarHost::OnOmniboxChanged,
                             weak_factory_.GetWeakPtr()));
   }
-  // The sidebar spans the page, for the suggestions to open over it.
+  new_tab_bar_ = new_tab;
+  // The shell's surface spans the window for the bar to float over it.
   panel_open_ = true;
   Place();
   BringToFront();
-  [objc_->container editAddress:base::SysUTF16ToNSString(field)];
-  omnibox_->Begin(url, contents ? contents->GetTitle() : std::u16string(),
+  SteadSidebarContainerView* container = objc_->container;
+  NSString* const initial = base::SysUTF16ToNSString(field);
+  if (container.editor) {
+    // Open already (a new tab from the address, say): start over.
+    [container setFieldText:initial completion:initial.length];
+  }
+  [container editAddress:initial];
+  omnibox_->Begin(url,
+                  contents && !new_tab ? contents->GetTitle() : std::u16string(),
                   field);
+  ScheduleSync();
 }
 
 void SteadSidebarHost::OnOmniboxChanged() {
@@ -1155,6 +1236,7 @@ bool SteadSidebarHost::OpenSuggestion(int index) {
   const bool open_tab =
       match->has_tab_match.value_or(false) ||
       match->type == omnibox::AutocompleteMatchType::kOpenTab;
+  const bool new_tab = new_tab_bar_;
   [objc_->container endEditing];
 
   TabStripModel* const model = browser_->GetTabStripModel();
@@ -1170,6 +1252,17 @@ bool SteadSidebarHost::OpenSuggestion(int index) {
         return true;
       }
     }
+  }
+  if (new_tab) {
+    content::WebContents* const opened = browser_->OpenURL(
+        content::OpenURLParams(url, content::Referrer(),
+                               WindowOpenDisposition::kNewForegroundTab,
+                               transition, /*is_renderer_initiated=*/false),
+        /*navigation_handle_callback=*/{});
+    if (opened) {
+      opened->Focus();
+    }
+    return true;
   }
   content::WebContents* const contents = model->GetActiveWebContents();
   if (!contents) {
@@ -1483,6 +1576,11 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
   }
   if (omnibox_ && omnibox_->editing()) {
     snapshot.editing = true;
+    snapshot.new_tab = new_tab_bar_;
+    snapshot.inset = bar_inset_;
+    NSText* const editor = objc_->container.field.currentEditor;
+    snapshot.text = base::SysNSStringToUTF8(
+        editor ? editor.string : objc_->container.field.stringValue ?: @"");
     snapshot.highlighted = omnibox_->selected();
     const std::string engine = base::UTF16ToUTF8(omnibox_->EngineName());
     // Addresses without the scheme and "www.", as the field shows them.
@@ -1655,7 +1753,11 @@ void SteadSidebarHost::HandleAction(std::string action,
       }
       return;
     case ActionType::kOmnibox:
-      chrome::FocusLocationBar(browser_);
+      if (value == "new-tab") {
+        OpenCommandBar(/*new_tab=*/true);
+      } else {
+        chrome::FocusLocationBar(browser_);
+      }
       return;
     case ActionType::kNavigate: {
       const std::optional<GURL> url = ParseNavigationUrl(value);
@@ -1734,6 +1836,10 @@ void SteadSidebarHost::HandleAction(std::string action,
       }
       objc_->container.panelRect =
           NSMakeRect(rect->x, rect->y, rect->width, rect->height);
+      objc_->container.fieldRect =
+          NSMakeRect(rect->field_x, rect->field_y, rect->field_width,
+                     rect->field_height);
+      objc_->container.barAlpha = rect->alpha;
       // Closed: the sidebar narrows again once the shell has drawn it so.
       if (rect->width <= 0 && !(omnibox_ && omnibox_->editing())) {
         panel_open_ = false;

@@ -51,6 +51,15 @@ pub struct Query {
 pub struct Omnibox {
     /// The highlighted suggestion; negative for none.
     pub selected: i64,
+    /// What is typed, drawn by the shell while the bar fades out.
+    #[serde(default)]
+    pub text: String,
+    /// The bar opens a new tab (Arc's new tab) rather than this page.
+    #[serde(default)]
+    pub new_tab: bool,
+    /// How far the surface reaches left of the window (a hidden sidebar).
+    #[serde(default)]
+    pub inset: f32,
     pub suggestions: Vec<Suggestion>,
 }
 

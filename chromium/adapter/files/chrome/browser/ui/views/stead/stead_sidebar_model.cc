@@ -103,6 +103,13 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
     out.append(",\"omnibox\":{");
     AppendKey("selected", &out);
     out.append(base::NumberToString(snapshot.highlighted));
+    out.push_back(',');
+    AppendString("text", snapshot.text, &out);
+    out.push_back(',');
+    AppendBool("new_tab", snapshot.new_tab, &out);
+    out.push_back(',');
+    AppendKey("inset", &out);
+    out.append(base::NumberToString(snapshot.inset));
     out.append(",\"suggestions\":[");
     bool first_suggestion = true;
     for (const SuggestionSnapshot& row : snapshot.suggestions) {
@@ -197,20 +204,22 @@ std::optional<PanelRect> ParsePanelRect(std::string_view value) {
   }
   const std::vector<std::string_view> parts = base::SplitStringPiece(
       value, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
-  if (parts.size() != 4) {
+  if (parts.size() != 9) {
     return std::nullopt;
   }
-  double numbers[4];
-  for (size_t i = 0; i < 4; ++i) {
+  double numbers[9];
+  for (size_t i = 0; i < 9; ++i) {
     if (!base::StringToDouble(parts[i], &numbers[i]) ||
         !std::isfinite(numbers[i]) || std::abs(numbers[i]) > 100000) {
       return std::nullopt;
     }
   }
-  if (numbers[2] < 0 || numbers[3] < 0) {
+  if (numbers[2] < 0 || numbers[3] < 0 || numbers[6] < 0 || numbers[7] < 0 ||
+      numbers[8] < 0 || numbers[8] > 1) {
     return std::nullopt;
   }
-  return PanelRect{numbers[0], numbers[1], numbers[2], numbers[3]};
+  return PanelRect{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4],
+                   numbers[5], numbers[6], numbers[7], numbers[8]};
 }
 
 std::optional<GURL> ParseNavigationUrl(std::string_view value) {

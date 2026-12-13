@@ -11,8 +11,11 @@ with `cargo run -- --hosted`.
 Run `tools/stead-run.sh` to use the GPUI sidebar and the isolated profile.
 The packaged bundle also enables GPUI by default. Direct launch uses the
 app's own macOS data directory. Pass `--disable-stead-shell` for stock UI.
-Re-signing a local build can make macOS ask for permission to read
-Stead Blue Development Safe Storage. Web loads can wait on that dialog.
+macOS asks before Stead reads its Keychain key, Stead Blue Development
+Safe Storage, and web loads wait on that dialog. `tools/stead-package.sh`
+signs with your Apple Development identity when you have one; choose Always
+Allow once and rebuilds stop asking. Ad-hoc builds (no identity, or
+`STEAD_SIGN_IDENTITY=-`) change signature every time, so macOS asks again.
 `tools/check-stead.sh` verifies the profile owner loaded the packaged GPUI
 library and started a renderer. The full build runs this check with `--open`.
 
