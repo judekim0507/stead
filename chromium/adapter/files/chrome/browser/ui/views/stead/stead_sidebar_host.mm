@@ -36,7 +36,13 @@
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/grit/branded_strings.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -774,6 +780,45 @@ uint64_t TabId(const tabs::TabInterface* tab) {
 }  // namespace
 
 // static
+namespace {
+
+// A profile nobody named carries Chromium's placeholder ("Your Chromium", or
+// "Your Stead" since the rebrand), and the Profiles menu and window titles
+// show it. Settings calls that profile by the person's own name; give it that
+// name everywhere, once.
+void NameUnnamedProfile() {
+  static bool done = false;
+  if (done || !g_browser_process->profile_manager()) {
+    return;
+  }
+  done = true;
+  const std::u16string own = base::SysNSStringToUTF16(NSFullUserName());
+  if (own.empty()) {
+    return;
+  }
+  ProfileAttributesStorage& storage =
+      g_browser_process->profile_manager()->GetProfileAttributesStorage();
+  const std::u16string placeholder =
+      l10n_util::GetStringUTF16(IDS_PROFILE_MENU_PLACEHOLDER_PROFILE_NAME);
+  std::vector<ProfileAttributesEntry*> entries =
+      storage.GetAllProfilesAttributes();
+  for (ProfileAttributesEntry* entry : entries) {
+    if (entry->GetLocalProfileName() == own) {
+      return;
+    }
+  }
+  for (ProfileAttributesEntry* entry : entries) {
+    const std::u16string name = entry->GetLocalProfileName();
+    if (entry->IsUsingDefaultName() &&
+        (name == placeholder || name == u"Your Chromium")) {
+      entry->SetLocalProfileName(own, /*is_default_name=*/false);
+      return;
+    }
+  }
+}
+
+}  // namespace
+
 std::unique_ptr<SteadSidebarHost> SteadSidebarHost::MaybeCreate(
     BrowserWindowInterface* browser,
     views::View* browser_view) {
@@ -785,6 +830,7 @@ std::unique_ptr<SteadSidebarHost> SteadSidebarHost::MaybeCreate(
   if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
     return nullptr;
   }
+  NameUnnamedProfile();
   auto host = base::WrapUnique(new SteadSidebarHost(browser, browser_view));
   host->Start();
   return host;

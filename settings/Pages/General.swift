@@ -189,6 +189,10 @@ struct GeneralPage: View {
             store.sheet = nil
             importing = true
         }
+        if store.sheet == "add_profile" {
+            store.sheet = nil
+            addingProfile = true
+        }
     }
 
     private func chooseFolder() {

@@ -85,6 +85,7 @@ constexpr auto kPages = base::MakeFixedFlatMap<std::string_view,
     {"accessibility", "appearance"},
     {"account", "general"},
     {"addresses", "autofill"},
+    {"addProfile", "general/add_profile"},  // Stead's own, for the menu bar.
     {"adPrivacy", "privacy"},
     {"advanced", "general"},
     {"appearance", "appearance"},

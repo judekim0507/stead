@@ -1,0 +1,29 @@
+--- a/chrome/browser/profiles/avatar_menu.cc
++++ b/chrome/browser/profiles/avatar_menu.cc
+@@ -32,6 +32,11 @@
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/resource/resource_bundle.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_settings_redirect.h"
++#include "url/gurl.h"
++#endif
++
+ using content::BrowserThread;
+ 
+ namespace {
+@@ -129,6 +134,14 @@
+   if (!ShouldShowAddNewProfileLink()) {
+     return;
+   }
++#if BUILDFLAG(IS_MAC)
++  // Stead: a profile is added from the native Settings window.
++  if (stead::MaybeShowNativeSettings(
++          ProfileManager::GetLastUsedProfileIfLoaded(),
++          GURL("chrome://settings/addProfile"))) {
++    return;
++  }
++#endif
+ 
+   ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+       ProfilePicker::EntryPoint::kProfileMenuAddNewProfile));
