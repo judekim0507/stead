@@ -172,6 +172,7 @@ struct Snapshot: Codable {
     var spellcheck = false
     var focusHighlight = false
     var caretBrowsing = false
+    var tabsToLinks = false
     var autoOpen = false
     var confirmQuit = false
     // System and performance
@@ -213,6 +214,8 @@ struct Snapshot: Codable {
     var secureDnsManaged = false
     var sites: [Site] = []
     var pdfExternal = false
+    var protectedContent = true
+    var revokeUnused = false
     struct Handler: Codable, Hashable {
         var `protocol`: String
         var url: String

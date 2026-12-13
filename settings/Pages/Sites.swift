@@ -174,6 +174,16 @@ struct SitesPage: View {
                 }
                 .buttonStyle(.plain)
             }
+            Section {
+                ToggleRow(
+                    title: "Protected content",
+                    detail: "Lets sites play copy-protected video and music, like Netflix and Spotify.",
+                    path: \.protectedContent, key: "protected_content")
+                ToggleRow(
+                    title: "Remove permissions from unused sites",
+                    detail: "Sites you haven’t visited in a while lose what you allowed them.",
+                    path: \.revokeUnused, key: "revoke_unused")
+            }
             ForEach(SiteKind.groups, id: \.0) { group in
                 let kinds = group.1.filter { store.state.site($0.id) != nil }
                 if !kinds.isEmpty {

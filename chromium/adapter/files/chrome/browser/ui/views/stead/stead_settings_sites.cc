@@ -78,6 +78,8 @@ constexpr std::pair<std::string_view, ContentSettingsType> kTypes[] = {
 
 constexpr BooleanPref kBooleans[] = {
     {"pdf_external", prefs::kPluginsAlwaysOpenPdfExternally},
+    {"protected_content", prefs::kEnableEncryptedMedia},
+    {"revoke_unused", "safety_hub.unused_site_permissions_revocation.enabled"},
 };
 
 const char* Name(ContentSetting setting) {
@@ -127,7 +129,8 @@ class Sites : public Section, public content_settings::Observer {
       : Section(profile, std::move(changed), std::move(emit)),
         map_(HostContentSettingsMapFactory::GetForProfile(profile)) {
     observation_.Observe(map_.get());
-    Watch({prefs::kPluginsAlwaysOpenPdfExternally});
+    Watch({prefs::kPluginsAlwaysOpenPdfExternally, prefs::kEnableEncryptedMedia,
+           "safety_hub.unused_site_permissions_revocation.enabled"});
   }
 
   bool Set(std::string_view key, const base::Value& value) override {

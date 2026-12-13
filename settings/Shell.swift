@@ -55,25 +55,36 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .general:
             ["default browser", "startup", "launch", "restore", "pages", "downloads", "folder",
-             "quit", "open files"]
-        case .appearance: ["zoom", "font", "text size", "minimum", "serif", "monospace", "typeface"]
+             "quit", "open files", "import", "bookmarks", "other browsers", "chrome", "arc",
+             "languages", "spell check", "spelling", "profile", "picture", "avatar"]
+        case .appearance:
+            ["zoom", "zoomed sites", "font", "text size", "minimum", "serif", "monospace", "typeface",
+             "accessibility", "focus", "highlight", "caret", "text cursor"]
         case .search:
             ["search engine", "google", "duckduckgo", "suggestions", "site search", "keyword",
              "shortcut", "tab"]
         case .privacy:
             ["cookies", "tracking", "https", "secure", "do not track", "dns", "doh", "clear",
-             "history", "cache", "browsing data", "certificates", "keychain"]
+             "history", "cache", "browsing data", "certificates", "keychain", "preload",
+             "prefetch"]
         case .sites:
             ["permissions", "site settings", "location", "camera", "microphone", "notifications",
              "javascript", "images", "pop-ups", "popups", "sound", "clipboard", "usb", "bluetooth",
-             "midi", "ads", "downloads", "sensors"] + SiteKind.all.map { $0.title.lowercased() }
-        case .passwords: ["passwords", "sign in", "username", "login", "never saved"]
+             "midi", "ads", "downloads", "sensors", "website data", "storage", "pdf",
+             "link handlers", "mailto", "protocol"] + SiteKind.all.map { $0.title.lowercased() }
+        case .passwords:
+            ["passwords", "sign in", "username", "login", "never saved", "passkeys", "import",
+             "export", "csv"]
         case .autofill:
-            ["autofill", "addresses", "payment", "cards", "credit card", "phone", "email"]
-        case .extensions: ["extensions", "add-ons", "web store", "ublock"]
+            ["autofill", "addresses", "payment", "cards", "credit card", "phone", "email",
+             "payment methods"]
+        case .extensions:
+            ["extensions", "add-ons", "web store", "ublock", "keyboard shortcuts", "developer mode",
+             "unpacked"]
         case .system:
             ["hardware acceleration", "gpu", "proxy", "network", "background", "memory saver",
-             "energy saver", "battery", "performance", "relaunch"]
+             "energy saver", "battery", "performance", "relaunch", "keep active", "reset",
+             "restore defaults"]
         case .about: ["version", "chromium", "licenses", "update"]
         }
     }

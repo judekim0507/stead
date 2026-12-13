@@ -87,6 +87,10 @@ struct AppearancePage: View {
                     title: "Move through pages with a text cursor",
                     detail: "Select text with the keyboard. Press F7 to switch it on or off.",
                     path: \.caretBrowsing, key: "caret_browsing")
+                ToggleRow(
+                    title: "Press Tab to move through links",
+                    detail: "Tab stops on links as well as fields. Option-Tab does the other.",
+                    path: \.tabsToLinks, key: "tabs_to_links")
                 ActionRow(
                     title: "More accessibility settings",
                     detail: "Zoom, contrast and VoiceOver work in Stead as in every Mac app.",

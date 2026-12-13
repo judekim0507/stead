@@ -35,6 +35,7 @@ constexpr std::pair<std::string_view, const char*> kFonts[] = {
 constexpr BooleanPref kBooleans[] = {
     {"focus_highlight", prefs::kAccessibilityFocusHighlightEnabled},
     {"caret_browsing", prefs::kCaretBrowsingEnabled},
+    {"tabs_to_links", prefs::kWebkitTabsToLinks},
 };
 
 class Appearance : public Section {
@@ -45,7 +46,7 @@ class Appearance : public Section {
            prefs::kWebKitStandardFontFamily, prefs::kWebKitSerifFontFamily,
            prefs::kWebKitSansSerifFontFamily, prefs::kWebKitFixedFontFamily,
            prefs::kAccessibilityFocusHighlightEnabled,
-           prefs::kCaretBrowsingEnabled});
+           prefs::kCaretBrowsingEnabled, prefs::kWebkitTabsToLinks});
     if (ChromeZoomLevelPrefs* zoom = profile->GetZoomLevelPrefs()) {
       zoom_subscription_ = zoom->RegisterDefaultZoomLevelCallback(this->changed());
     }
