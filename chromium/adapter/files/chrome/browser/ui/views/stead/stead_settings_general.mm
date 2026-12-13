@@ -9,6 +9,7 @@
 
 #import <Foundation/Foundation.h>
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -25,6 +27,8 @@
 #include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
+#include "chrome/browser/profile_resetter/brandcoded_default_settings.h"
+#include "chrome/browser/profile_resetter/profile_resetter.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -36,7 +40,10 @@
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
 #include "chrome/common/buildflags.h"
 #include "chrome/common/pref_names.h"
+#include "components/language/core/browser/pref_names.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
+#include "components/spellcheck/browser/pref_names.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "components/prefs/pref_service.h"
 #include "components/url_formatter/url_fixer.h"
 #include "content/public/browser/web_contents.h"
@@ -50,6 +57,7 @@ namespace perf = performance_manager::user_tuning::prefs;
 
 constexpr BooleanPref kBooleans[] = {
     {"ask_download", prefs::kPromptForDownload},
+    {"spellcheck", spellcheck::prefs::kSpellCheckEnable},
 };
 
 // Browser-wide, in local state.
@@ -75,7 +83,9 @@ class General : public Section {
     LaunchedWithAcceleration();
     Watch({prefs::kPromptForDownload,
            prefs::kDownloadDefaultDirectory, prefs::kDownloadExtensionsToOpen,
-           prefs::kRestoreOnStartup, prefs::kURLsToRestoreOnStartup});
+           prefs::kRestoreOnStartup, prefs::kURLsToRestoreOnStartup,
+           language::prefs::kAcceptLanguages,
+           spellcheck::prefs::kSpellCheckEnable});
     WatchLocal({prefs::kConfirmToQuitEnabled,
                 prefs::kHardwareAccelerationModeEnabled,
 #if BUILDFLAG(ENABLE_BACKGROUND_MODE)
@@ -135,6 +145,12 @@ class General : public Section {
             local_state()->GetInteger(perf::kMemorySaverModeAggressiveness));
     out.Set("energy_saver",
             local_state()->GetInteger(perf::kBatterySaverModeState));
+
+    base::ListValue languages;
+    for (const std::string& code : Languages()) {
+      languages.Append(Language(code));
+    }
+    out.Set("languages", std::move(languages));
   }
 
   bool Set(std::string_view key, const base::Value& value) override {
@@ -224,6 +240,17 @@ class General : public Section {
       DownloadPrefs::FromBrowserContext(profile())->ResetAutoOpenByUser();
     } else if (name == "relaunch") {
       chrome::AttemptRestart();
+    } else if (name == "reset_settings") {
+      Reset(reply);
+    } else if (name == "language_choices") {
+      base::ListValue choices;
+      for (const std::string& code :
+           l10n_util::GetAcceptLanguagesForLocale(Locale())) {
+        choices.Append(Language(code));
+      }
+      reply.Set("languages", std::move(choices));
+    } else if (name.starts_with("language_")) {
+      EditLanguages(name, value, reply);
     } else {
       return false;
     }
@@ -238,6 +265,64 @@ class General : public Section {
     // Adding pages means wanting them at launch.
     pref.type = SessionStartupPref::URLS;
     SessionStartupPref::SetStartupPref(profile(), pref);
+  }
+
+  static std::string Locale() {
+    return g_browser_process->GetApplicationLocale();
+  }
+
+  base::DictValue Language(const std::string& code) const {
+    return base::DictValue().Set("code", code).Set(
+        "name", l10n_util::GetDisplayNameForLocale(code, Locale(),
+                                                   /*is_for_ui=*/true));
+  }
+
+  std::vector<std::string> Languages() const {
+    return base::SplitString(prefs()->GetString(language::prefs::kAcceptLanguages),
+                             ",", base::TRIM_WHITESPACE,
+                             base::SPLIT_WANT_NONEMPTY);
+  }
+
+  // language_add / language_remove take a code; language_move takes
+  // {code, by}, where by is -1 to move it up a place.
+  void EditLanguages(std::string_view name,
+                     const base::Value& value,
+                     base::DictValue& reply) {
+    const std::string* code = value.is_string() ? &value.GetString()
+                              : value.is_dict() ? value.GetDict().FindString("code")
+                                                : nullptr;
+    if (!code || code->empty()) {
+      Fail(reply, "Choose a language.");
+      return;
+    }
+    std::vector<std::string> languages = Languages();
+    auto at = std::ranges::find(languages, *code);
+    if (name == "language_add") {
+      if (at == languages.end()) {
+        languages.push_back(*code);
+      }
+    } else if (at == languages.end()) {
+      Fail(reply, "That language is gone.");
+      return;
+    } else if (name == "language_remove") {
+      if (languages.size() == 1) {
+        Fail(reply, "Keep at least one language.");
+        return;
+      }
+      languages.erase(at);
+    } else if (name == "language_move") {
+      const int by = value.is_dict() ? value.GetDict().FindInt("by").value_or(0) : 0;
+      const int from = at - languages.begin();
+      const int to = std::clamp(from + by, 0, static_cast<int>(languages.size()) - 1);
+      std::string moved = *at;
+      languages.erase(at);
+      languages.insert(languages.begin() + to, moved);
+    } else {
+      Fail(reply, "Stead doesn’t know that.");
+      return;
+    }
+    SetString(prefs(), language::prefs::kAcceptLanguages,
+              base::JoinString(languages, ","));
   }
 
   ProfileAttributesEntry* Attributes() const {
@@ -266,7 +351,28 @@ class General : public Section {
     changed().Run();
   }
 
+  // Chromium's "Reset settings", less pinned tabs: they are Stead's pins.
+  void Reset(base::DictValue& reply) {
+    if (!resetter_) {
+      resetter_ = std::make_unique<ProfileResetter>(profile());
+    }
+    if (resetter_->IsActive()) {
+      Fail(reply, "Stead is still resetting.");
+      return;
+    }
+    resetter_->ResetSettings(
+        ProfileResetter::PROFILE_RESETS & ~ProfileResetter::PINNED_TABS,
+        std::make_unique<BrandcodedDefaultSettings>(),
+        base::BindOnce(&General::OnReset, weak_factory_.GetWeakPtr()));
+  }
+
+  void OnReset() {
+    emit().Run(base::DictValue().Set("event", "reset"));
+    changed().Run();
+  }
+
   std::string default_browser_ = "unknown";
+  std::unique_ptr<ProfileResetter> resetter_;
   base::WeakPtrFactory<General> weak_factory_{this};
 };
 

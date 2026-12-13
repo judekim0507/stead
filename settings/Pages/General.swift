@@ -10,6 +10,7 @@ struct GeneralPage: View {
     @EnvironmentObject var store: Store
     @State private var adding = false
     @State private var importing = false
+    @State private var addingLanguage = false
 
     var body: some View {
         Form {
@@ -72,6 +73,45 @@ struct GeneralPage: View {
                     ) { store.command("clear_auto_open") }
                 }
             }
+            Section {
+                ForEach(Array(store.state.languages.enumerated()), id: \.element.code) { index, language in
+                    LabeledContent {
+                        HStack(spacing: 10) {
+                            Button {
+                                store.command("language_move", ["code": language.code, "by": -1])
+                            } label: {
+                                Image(systemName: "arrow.up")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Prefer \(language.name) over the language above")
+                            .opacity(index == 0 ? 0 : 1)
+                            .disabled(index == 0)
+                            if store.state.languages.count > 1 {
+                                RemoveButton(help: "Remove \(language.name)") {
+                                    store.command("language_remove", language.code)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("\(index + 1)")
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 14)
+                            Text(language.name)
+                        }
+                    }
+                }
+                Button("Add Language…") { addingLanguage = true }
+                ToggleRow(
+                    title: "Check spelling while typing",
+                    detail: "Uses your Mac’s dictionaries and their languages.",
+                    path: \.spellcheck, key: "spellcheck")
+            } header: {
+                Header("Languages")
+            } footer: {
+                Footer("Websites in your first language show in it when they can.")
+            }
             Section(header: Header("Import")) {
                 ActionRow(
                     title: "Bring over bookmarks and history",
@@ -91,6 +131,9 @@ struct GeneralPage: View {
         }
         .sheet(isPresented: $importing) {
             ImportSheet(shown: $importing)
+        }
+        .sheet(isPresented: $addingLanguage) {
+            AddLanguage(shown: $addingLanguage)
         }
         .onAppear(perform: presentAsked)
         .onChange(of: store.sheet) { _, _ in presentAsked() }
@@ -143,5 +186,72 @@ private struct AddStartupPage: View {
         ) {
             SheetField(label: "Address", prompt: "example.com", text: $url)
         }
+    }
+}
+
+private struct AddLanguage: View {
+    @EnvironmentObject var store: Store
+    @Binding var shown: Bool
+    @State private var choices: [Snapshot.Language] = []
+    @State private var filter = ""
+    @State private var picked: String?
+
+    private var shownChoices: [Snapshot.Language] {
+        let have = Set(store.state.languages.map(\.code))
+        return choices.filter { choice in
+            !have.contains(choice.code)
+                && (filter.isEmpty || choice.name.localizedCaseInsensitiveContains(filter)
+                    || choice.code.localizedCaseInsensitiveContains(filter))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add Language")
+                .font(.system(size: 15, weight: .bold))
+            FilterField(text: $filter, prompt: "Search languages")
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+            List(shownChoices, selection: $picked) { choice in
+                Text(choice.name).tag(choice.code)
+            }
+            .listStyle(.bordered(alternatesRowBackgrounds: false))
+            .frame(height: 260)
+            .onDoubleClick { add() }
+            HStack {
+                Spacer()
+                Button("Cancel") { shown = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("Add", action: add)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(picked == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+        .onAppear {
+            let reply = store.request("language_choices")
+            let list = reply.values["languages"] as? [[String: Any]] ?? []
+            choices = list.compactMap { item in
+                guard let code = item["code"] as? String, let name = item["name"] as? String
+                else { return nil }
+                return Snapshot.Language(code: code, name: name)
+            }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+    }
+
+    private func add() {
+        guard let picked else { return }
+        store.command("language_add", picked)
+        shown = false
+    }
+}
+
+private extension View {
+    /// Runs `action` on a double click, leaving single clicks to the view.
+    func onDoubleClick(_ action: @escaping () -> Void) -> some View {
+        simultaneousGesture(TapGesture(count: 2).onEnded(action))
     }
 }

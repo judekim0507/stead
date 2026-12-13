@@ -140,6 +140,13 @@ struct Snapshot: Codable {
     var startupUrls: [String] = []
     var downloadDir = ""
     var askDownload = false
+    struct Language: Codable, Hashable, Identifiable {
+        var code: String
+        var name: String
+        var id: String { code }
+    }
+    var languages: [Language] = []
+    var spellcheck = false
     var autoOpen = false
     var confirmQuit = false
     // System and performance
@@ -226,6 +233,8 @@ final class Store: ObservableObject {
     /// The last import Chromium ran: true when something came over. Set
     /// back to nil before starting one.
     @Published var imported: Bool?
+    /// Bumped each time settings are reset to their defaults.
+    @Published var resets = 0
 
     var send: (String) -> Void = { _ in }
     private var nextRequest = 1
@@ -267,6 +276,8 @@ final class Store: ObservableObject {
             if let target = event["page"] as? String { show(target) }
         case "cleared":
             cleared += 1
+        case "reset":
+            resets += 1
         case "imported":
             imported = event["ok"] as? Bool ?? false
         default:

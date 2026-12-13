@@ -58,6 +58,40 @@ struct SystemPage: View {
                     button: "Open Network Settings…"
                 ) { openSystem("x-apple.systempreferences:com.apple.Network-Settings.extension") }
             }
+            Section {
+                ActionRow(
+                    title: "Restore default settings",
+                    detail: "Resets your search engine, start pages and site permissions, turns off extensions and signs you out of sites. Bookmarks, history, passwords and pinned tabs stay.",
+                    button: "Reset…"
+                ) {
+                    confirm(
+                        "Restore default settings?",
+                        "Extensions are turned off and cookies are cleared, so you’ll need to sign in to sites again.",
+                        button: "Reset"
+                    ) { store.command("reset_settings") }
+                }
+            } header: {
+                Header("Reset")
+            } footer: {
+                if store.resets > 0 {
+                    Footer("Settings are back to their defaults.")
+                }
+            }
+        }
+        .onAppear(perform: presentAsked)
+        .onChange(of: store.sheet) { _, _ in presentAsked() }
+    }
+
+    /// chrome://settings/resetProfileSettings asks for the reset straight away.
+    private func presentAsked() {
+        guard store.sheet == "reset" else { return }
+        store.sheet = nil
+        DispatchQueue.main.async {
+            confirm(
+                "Restore default settings?",
+                "Extensions are turned off and cookies are cleared, so you’ll need to sign in to sites again.",
+                button: "Reset"
+            ) { store.command("reset_settings") }
         }
     }
 }
