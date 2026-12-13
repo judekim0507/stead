@@ -66,7 +66,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .privacy:
             ["cookies", "tracking", "https", "secure", "do not track", "dns", "doh", "clear",
              "history", "cache", "browsing data", "certificates", "keychain", "preload",
-             "prefetch", "security key", "yubikey", "fido", "pin"]
+             "prefetch", "security key", "yubikey", "fido", "pin", "fingerprint", "passkey"]
         case .sites:
             ["permissions", "site settings", "location", "camera", "microphone", "notifications",
              "javascript", "images", "pop-ups", "popups", "sound", "clipboard", "usb", "bluetooth",

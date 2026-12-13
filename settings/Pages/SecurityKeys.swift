@@ -5,13 +5,13 @@
 
 import SwiftUI
 
-/// Setting a USB security key's PIN, or resetting the key: a short
-/// conversation with the key, which Chromium relays step by step.
+/// A USB security key's PIN, sign-ins and fingerprints, or resetting it: a
+/// short conversation with the key, which Chromium relays step by step.
 struct SecurityKeySheet: View {
     @EnvironmentObject var store: Store
     let close: () -> Void
 
-    private enum Task { case pin, reset, signins }
+    private enum Task { case pin, reset, signins, fingerprints }
     private enum Step: Equatable {
         case choose
         case touch
@@ -20,6 +20,8 @@ struct SecurityKeySheet: View {
         case confirm
         case unlock
         case signins
+        case fingerprints
+        case enrolling
         case done(String)
         case failed(String)
     }
@@ -35,6 +37,14 @@ struct SecurityKeySheet: View {
     @State private var error: String?
     @State private var signins: [Store.SecurityKeySignin] = []
     @State private var removing: Store.SecurityKeySignin?
+    @State private var fingerprints: [Store.SecurityKeyFingerprint] = []
+    @State private var maxName = 0
+    @State private var renaming: Store.SecurityKeyFingerprint?
+    @State private var name = ""
+    @State private var removingPrint: Store.SecurityKeyFingerprint?
+    @State private var remaining: Int?
+    @State private var total: Int?
+    @State private var hint = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -62,16 +72,55 @@ struct SecurityKeySheet: View {
         } message: { signin in
             Text("You won’t be able to sign in to \(signin.site) with this key anymore.")
         }
+        .confirmationDialog(
+            "Remove this fingerprint from your key?",
+            isPresented: Binding(get: { removingPrint != nil }, set: { if !$0 { removingPrint = nil } }),
+            presenting: removingPrint
+        ) { print in
+            Button("Remove", role: .destructive) {
+                let reply = store.request("security_key_fingerprint_delete", print.id)
+                if reply.ok { step = .working } else { error = reply.error }
+            }
+        } message: { print in
+            Text("“\(print.name)” won’t unlock the key anymore.")
+        }
+        .alert(
+            "Name This Fingerprint",
+            isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+            presenting: renaming
+        ) { print in
+            TextField("Name", text: $name)
+            Button("Save") {
+                let trimmed = String(name.trimmingCharacters(in: .whitespaces).prefix(maxName > 0 ? maxName : 64))
+                guard !trimmed.isEmpty, trimmed != print.name else { return }
+                let reply = store.request(
+                    "security_key_fingerprint_rename", ["id": print.id, "name": trimmed])
+                if reply.ok { step = .working } else { error = reply.error }
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("A name helps you tell your fingerprints apart, like “Right thumb”.")
+        }
     }
 
     private var title: String {
         switch step {
         case .choose: "Security Keys"
-        case .unlock, .signins: "Sign-ins on Your Key"
+        case .enrolling: "Add a Fingerprint"
+        case .unlock, .signins, .fingerprints:
+            task == .fingerprints ? "Fingerprints on Your Key" : "Sign-ins on Your Key"
         case .done: task == .pin ? "PIN Set" : "Key Reset"
-        case .failed: task == .pin ? "PIN Not Set" : task == .signins ? "Sign-ins Unavailable" : "Key Not Reset"
+        case .failed:
+            switch task {
+            case .pin: "PIN Not Set"
+            case .signins: "Sign-ins Unavailable"
+            case .fingerprints: "Fingerprints Unavailable"
+            case .reset: "Key Not Reset"
+            }
         default:
-            task == .signins ? "Sign-ins on Your Key"
+            task == .fingerprints ? "Fingerprints on Your Key"
+                : task == .signins ? "Sign-ins on Your Key"
                 : task == .reset ? "Reset Security Key"
                 : step == .pin && hasPin ? "Change PIN" : step == .pin ? "Create a PIN" : "Security Key PIN"
         }
@@ -97,18 +146,14 @@ struct SecurityKeySheet: View {
                     detail: "The passkeys stored on the key, and removing them."
                 ) { start(.signins) }
                 Choice(
+                    symbol: "touchid", title: "Manage fingerprints",
+                    detail: "For keys with a sensor: add, name and remove them."
+                ) { start(.fingerprints) }
+                Choice(
                     symbol: "arrow.counterclockwise", title: "Reset the key",
                     detail: "Erases its PIN and every sign-in on it."
                 ) { start(.reset) }
             }
-            Text("A key’s fingerprints are managed in [Stead’s web settings](chrome://settings/securityKeys).")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .environment(\.openURL, OpenURLAction { url in
-                    store.open(url.absoluteString)
-                    close()
-                    return .handled
-                })
         case .touch, .working, .confirm:
             HStack(alignment: .top, spacing: 12) {
                 ProgressView().controlSize(.small)
@@ -174,6 +219,75 @@ struct SecurityKeySheet: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.red)
             }
+        case .fingerprints:
+            if fingerprints.isEmpty {
+                Text("No fingerprints are on this key yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(fingerprints) { print in
+                            HStack(spacing: 10) {
+                                Image(systemName: "touchid")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 26)
+                                Text(print.name.isEmpty ? "Unnamed fingerprint" : print.name)
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Button {
+                                    name = print.name
+                                    renaming = print
+                                } label: {
+                                    Image(systemName: "pencil")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Rename this fingerprint")
+                                RemoveButton(help: "Remove this fingerprint from the key") {
+                                    removingPrint = print
+                                }
+                            }
+                            .padding(.vertical, 6)
+                            if print.id != fingerprints.last?.id { Divider() }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+                .frame(maxHeight: 260)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.05)))
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .enrolling:
+            HStack(spacing: 16) {
+                ZStack {
+                    Circle().stroke(Color.primary.opacity(0.1), lineWidth: 4)
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(.smooth, value: progress)
+                    Image(systemName: "touchid")
+                        .font(.system(size: 24))
+                        .foregroundStyle(progress > 0 ? Color.accentColor : .secondary)
+                }
+                .frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(remaining.map { $0 == 1 ? "Touch the sensor once more." : "Touch the sensor \($0) more times." }
+                         ?? "Touch the sensor on your key.")
+                    Text(hint.isEmpty ? "Lift your finger between touches, and move it a little each time." : hint)
+                        .font(.system(size: 12))
+                        .foregroundStyle(hint.isEmpty ? Color.secondary : Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 6)
         case .pin:
             VStack(alignment: .leading, spacing: 10) {
                 if hasPin {
@@ -206,7 +320,7 @@ struct SecurityKeySheet: View {
 
     private var waitingTitle: String {
         switch step {
-        case .working: task == .signins ? "Reading your security key…" : "Touch your security key."
+        case .working: task == .signins || task == .fingerprints ? "Reading your security key…" : "Touch your security key."
         case .confirm: "Touch your security key again to reset it."
         default: "Plug in your security key and touch it."
         }
@@ -226,6 +340,12 @@ struct SecurityKeySheet: View {
             hint += retries == 1 ? " 1 try left before the key locks." : " \(retries) tries left before the key locks."
         }
         return hint
+    }
+
+    /// How much of a fingerprint is in, from 0 to 1.
+    private var progress: Double {
+        guard let remaining, let total, total > 0 else { return 0 }
+        return Double(total - remaining) / Double(total)
     }
 
     private var canSave: Bool {
@@ -250,6 +370,12 @@ struct SecurityKeySheet: View {
                     .disabled(current.count < minLength)
             case .signins:
                 Button("Done", action: close).keyboardShortcut(.defaultAction)
+            case .fingerprints:
+                Button("Add Fingerprint", action: enroll)
+                Button("Done", action: close).keyboardShortcut(.defaultAction)
+            case .enrolling:
+                Button("Cancel", role: .cancel) { store.command("security_key_enroll_cancel") }
+                    .keyboardShortcut(.cancelAction)
             default:
                 Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
             }
@@ -264,7 +390,16 @@ struct SecurityKeySheet: View {
         case .pin: store.command("security_key_pin")
         case .reset: store.command("security_key_reset")
         case .signins: store.command("security_key_signins")
+        case .fingerprints: store.command("security_key_fingerprints")
         }
+    }
+
+    private func enroll() {
+        remaining = nil
+        total = nil
+        hint = ""
+        let reply = store.request("security_key_enroll")
+        if !reply.ok { error = reply.error }
     }
 
     private func unlock() {
@@ -316,6 +451,20 @@ struct SecurityKeySheet: View {
             signins = event.signins
             error = event.message.isEmpty ? nil : event.message
             step = .signins
+        case "fingerprints":
+            fingerprints = event.fingerprints
+            maxName = event.maxName
+            error = event.message.isEmpty ? nil : event.message
+            step = .fingerprints
+            if let added = event.added, let print = fingerprints.first(where: { $0.id == added }) {
+                name = ""
+                renaming = print
+            }
+        case "enrolling":
+            remaining = event.remaining
+            total = event.total ?? total
+            hint = event.hint
+            step = .enrolling
         case "done":
             step = .done(event.message)
         default:

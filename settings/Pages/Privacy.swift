@@ -46,7 +46,7 @@ struct PrivacyPage: View {
                 ) { openSystem("com.apple.keychainaccess") }
                 ActionRow(
                     title: "Security keys",
-                    detail: "USB keys you sign in with. Set a PIN or reset one.",
+                    detail: "USB keys you sign in with: their PIN, sign-ins and fingerprints.",
                     button: "Manage…"
                 ) { keys = true }
             }

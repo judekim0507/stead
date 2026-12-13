@@ -339,6 +339,20 @@ final class Store: ObservableObject {
         /// The PIN was asked for before: the last one was wrong.
         var again = false
         var signins: [SecurityKeySignin] = []
+        var fingerprints: [SecurityKeyFingerprint] = []
+        /// The longest name the key keeps for a fingerprint.
+        var maxName = 0
+        /// A fingerprint just added, to name.
+        var added: String?
+        /// Touches left while adding a fingerprint, and how many in all.
+        var remaining: Int?
+        var total: Int?
+        /// What to do differently on the next touch.
+        var hint = ""
+    }
+    struct SecurityKeyFingerprint: Equatable, Identifiable {
+        var id: String
+        var name: String
     }
     struct SecurityKeySignin: Equatable, Identifiable {
         var id: String
@@ -413,7 +427,16 @@ final class Store: ObservableObject {
                     SecurityKeySignin(
                         id: $0["id"] as? String ?? "", site: $0["site"] as? String ?? "",
                         user: $0["user"] as? String ?? "")
-                })
+                },
+                fingerprints: (event["fingerprints"] as? [[String: Any]] ?? []).map {
+                    SecurityKeyFingerprint(
+                        id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "")
+                },
+                maxName: event["max_name"] as? Int ?? 0,
+                added: event["added"] as? String,
+                remaining: event["remaining"] as? Int,
+                total: event["total"] as? Int,
+                hint: event["hint"] as? String ?? "")
         case "passwords_imported":
             if event["ok"] as? Bool ?? false {
                 let count = event["imported"] as? Int ?? 0

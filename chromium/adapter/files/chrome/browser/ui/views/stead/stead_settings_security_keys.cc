@@ -3,8 +3,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Security keys: setting or changing a USB key's PIN, resetting it, and the
-// sign-ins (passkeys) stored on it. Each
+// Security keys: setting or changing a USB key's PIN, resetting it, the
+// sign-ins (passkeys) stored on it and its fingerprints. Each
 // runs as a conversation with the key, so progress goes to the window as
 // "security_key" events with a "step":
 //   pin       the key wants a PIN: {has_pin, retries?, min_length}
@@ -12,10 +12,14 @@
 //   confirm   a reset was sent; touch the key again to confirm it
 //   unlock    the key's sign-ins need its PIN: {min_length, retries, again}
 //   signins   what the key holds: {signins: [{id, site, user}], message?}
+//   fingerprints  the key's fingerprints: {fingerprints: [{id, name}],
+//             max_name, added?, message?}
+//   enrolling a fingerprint is being added: {remaining, total?, hint}
 //   done      finished: {message}
 //   failed    stopped: {message}
 // Mirrors chrome/browser/ui/webui/settings/settings_security_key_handler.cc.
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -29,6 +33,8 @@
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
+#include "device/fido/bio/enrollment.h"
+#include "device/fido/bio/enrollment_handler.h"
 #include "device/fido/credential_management.h"
 #include "device/fido/credential_management_handler.h"
 #include "device/fido/fido_discovery_factory.h"
@@ -50,6 +56,42 @@ using device::CtapDeviceResponseCode;
 // of the window than this.
 base::flat_set<device::FidoTransportProtocol> Transports() {
   return {device::FidoTransportProtocol::kUsbHumanInterfaceDevice};
+}
+
+// What to do differently after a fingerprint sample, or nothing.
+std::string Hint(device::BioEnrollmentSampleStatus status) {
+  using Status = device::BioEnrollmentSampleStatus;
+  switch (status) {
+    case Status::kGood:
+      return {};
+    case Status::kTooHigh:
+      return "Move your finger a little lower.";
+    case Status::kTooLow:
+      return "Move your finger a little higher.";
+    case Status::kTooLeft:
+      return "Move your finger a little to the right.";
+    case Status::kTooRight:
+      return "Move your finger a little to the left.";
+    case Status::kTooFast:
+      return "Touch a little more slowly.";
+    case Status::kTooSlow:
+      return "Touch a little more quickly.";
+    case Status::kPoorQuality:
+      return "Try again with a clean, dry finger.";
+    case Status::kTooSkewed:
+      return "Keep your finger straight.";
+    case Status::kTooShort:
+      return "Hold your finger there a little longer.";
+    case Status::kMergeFailure:
+      return "That touch didn’t match the others. Try again.";
+    case Status::kExists:
+      return "That fingerprint is already on this key.";
+    case Status::kNoUserActivity:
+      return "Touch the sensor on your key.";
+    case Status::kNoUserPresenceTransition:
+      return "Lift your finger, then touch again.";
+  }
+  return {};
 }
 
 std::string Unknown(CtapDeviceResponseCode code) {
@@ -95,6 +137,68 @@ class SecurityKeys : public Section {
                               weak_factory_.GetWeakPtr()),
           base::BindOnce(&SecurityKeys::OnSigninsFinished,
                          weak_factory_.GetWeakPtr()));
+    } else if (name == "security_key_fingerprints") {
+      Cancel();
+      discovery_ = std::make_unique<device::FidoDiscoveryFactory>();
+      bio_ = std::make_unique<device::BioEnrollmentHandler>(
+          Transports(),
+          base::BindOnce(&SecurityKeys::OnBioReady,
+                         weak_factory_.GetWeakPtr()),
+          base::BindOnce(&SecurityKeys::OnBioError,
+                         weak_factory_.GetWeakPtr()),
+          base::BindRepeating(&SecurityKeys::OnBioPIN,
+                              weak_factory_.GetWeakPtr()),
+          discovery_.get());
+    } else if (name == "security_key_enroll") {
+      if (!bio_ || !unlocked_ || enrolling_) {
+        Fail(reply, "Plug in your security key and start again.");
+        return true;
+      }
+      enrolling_ = true;
+      base::DictValue info;
+      info.Set("hint", "");
+      if (sensor_.max_samples_for_enroll) {
+        info.Set("remaining", static_cast<int>(*sensor_.max_samples_for_enroll));
+        info.Set("total", static_cast<int>(*sensor_.max_samples_for_enroll));
+      }
+      Send("enrolling", std::move(info));
+      bio_->EnrollTemplate(
+          base::BindRepeating(&SecurityKeys::OnSample,
+                              weak_factory_.GetWeakPtr()),
+          base::BindOnce(&SecurityKeys::OnEnrolled,
+                         weak_factory_.GetWeakPtr()));
+    } else if (name == "security_key_enroll_cancel") {
+      if (bio_ && enrolling_) {
+        bio_->CancelEnrollment();
+      }
+    } else if (name == "security_key_fingerprint_delete" &&
+               value.is_string()) {
+      std::vector<uint8_t> id;
+      if (!bio_ || !unlocked_ || enrolling_ ||
+          !base::HexStringToBytes(value.GetString(), &id)) {
+        Fail(reply, "Plug in your security key and start again.");
+        return true;
+      }
+      bio_->DeleteTemplate(
+          std::move(id),
+          base::BindOnce(&SecurityKeys::OnFingerprintChanged,
+                         weak_factory_.GetWeakPtr(),
+                         "The key didn’t remove that fingerprint. Try again."));
+    } else if (name == "security_key_fingerprint_rename" &&
+               value.is_dict()) {
+      const std::string* hex = value.GetDict().FindString("id");
+      const std::string* label = value.GetDict().FindString("name");
+      std::vector<uint8_t> id;
+      if (!bio_ || !unlocked_ || enrolling_ || !hex || !label ||
+          !base::HexStringToBytes(*hex, &id)) {
+        Fail(reply, "Plug in your security key and start again.");
+        return true;
+      }
+      bio_->RenameTemplate(
+          std::move(id), *label,
+          base::BindOnce(&SecurityKeys::OnFingerprintChanged,
+                         weak_factory_.GetWeakPtr(),
+                         "The key didn’t rename that fingerprint. Try again."));
     } else if (name == "security_key_unlock" && value.is_string()) {
       if (!provide_pin_) {
         Fail(reply, "Plug in your security key and start again.");
@@ -122,10 +226,15 @@ class SecurityKeys : public Section {
     if (signins_) {
       runner->DeleteSoon(FROM_HERE, std::move(signins_));
     }
+    if (bio_) {
+      runner->DeleteSoon(FROM_HERE, std::move(bio_));
+    }
     if (discovery_) {
       runner->DeleteSoon(FROM_HERE, std::move(discovery_));
     }
     provide_pin_.Reset();
+    enrolling_ = false;
+    sensor_ = device::BioEnrollmentHandler::SensorInfo();
     unlocked_ = false;
     unlocked_attempted_ = false;
     has_pin_ = false;
@@ -379,6 +488,133 @@ class SecurityKeys : public Section {
     Finish("failed", std::move(message));
   }
 
+  // Fingerprints: the key asks for its PIN like it does for sign-ins, then
+  // lists the fingerprints on it.
+  void OnBioPIN(uint32_t min_length,
+                int64_t retries,
+                base::OnceCallback<void(std::string)> provide) {
+    provide_pin_ = std::move(provide);
+    base::DictValue info;
+    info.Set("min_length", static_cast<int>(min_length));
+    info.Set("retries", static_cast<int>(retries));
+    info.Set("again", unlocked_attempted_);
+    unlocked_attempted_ = true;
+    Send("unlock", std::move(info));
+  }
+
+  void OnBioReady(device::BioEnrollmentHandler::SensorInfo sensor) {
+    unlocked_ = true;
+    unlocked_attempted_ = false;
+    sensor_ = std::move(sensor);
+    Enumerate({}, {});
+  }
+
+  void Enumerate(std::string message, std::vector<uint8_t> added) {
+    bio_->EnumerateTemplates(base::BindOnce(
+        &SecurityKeys::OnHaveFingerprints, weak_factory_.GetWeakPtr(),
+        std::move(message), std::move(added)));
+  }
+
+  void OnHaveFingerprints(
+      std::string message,
+      std::vector<uint8_t> added,
+      CtapDeviceResponseCode,
+      std::optional<std::map<std::vector<uint8_t>, std::string>> templates) {
+    // A key with none answers with an error and no map.
+    base::ListValue list;
+    if (templates) {
+      for (const auto& [id, label] : *templates) {
+        list.Append(base::DictValue()
+                        .Set("id", base::HexEncode(id))
+                        .Set("name", label));
+      }
+    }
+    base::DictValue info = base::DictValue()
+                               .Set("fingerprints", std::move(list))
+                               .Set("message", std::move(message))
+                               .Set("max_name", static_cast<int>(
+                                   sensor_.max_template_friendly_name));
+    if (!added.empty()) {
+      info.Set("added", base::HexEncode(added));
+    }
+    Send("fingerprints", std::move(info));
+  }
+
+  void OnSample(device::BioEnrollmentSampleStatus status, uint8_t remaining) {
+    base::DictValue info;
+    info.Set("remaining", static_cast<int>(remaining));
+    info.Set("hint", Hint(status));
+    if (sensor_.max_samples_for_enroll) {
+      info.Set("total", static_cast<int>(*sensor_.max_samples_for_enroll));
+    }
+    Send("enrolling", std::move(info));
+  }
+
+  void OnEnrolled(CtapDeviceResponseCode code, std::vector<uint8_t> id) {
+    enrolling_ = false;
+    switch (code) {
+      case CtapDeviceResponseCode::kSuccess:
+        Enumerate({}, std::move(id));
+        return;
+      case CtapDeviceResponseCode::kCtap2ErrKeepAliveCancel:
+        Enumerate({}, {});
+        return;
+      case CtapDeviceResponseCode::kCtap2ErrFpDatabaseFull:
+        Enumerate("This key has no room for another fingerprint. Remove one "
+                  "first.",
+                  {});
+        return;
+      case CtapDeviceResponseCode::kCtap2ErrUserActionTimeout:
+      case CtapDeviceResponseCode::kCtap2ErrActionTimeout:
+        Enumerate("The sensor wasn’t touched in time. Try again.", {});
+        return;
+      default:
+        Cancel();
+        Finish("failed", Unknown(code));
+    }
+  }
+
+  void OnFingerprintChanged(std::string failure, CtapDeviceResponseCode code) {
+    Enumerate(code == CtapDeviceResponseCode::kSuccess ? std::string()
+                                                       : std::move(failure),
+              {});
+  }
+
+  void OnBioError(device::BioEnrollmentHandler::Error error) {
+    using Error = device::BioEnrollmentHandler::Error;
+    std::string message;
+    switch (error) {
+      case Error::kAuthenticatorRemoved:
+        message = "The key was unplugged.";
+        break;
+      case Error::kAuthenticatorResponseInvalid:
+        message = "The key gave an answer Stead couldn’t read. Try again.";
+        break;
+      case Error::kSoftPINBlock:
+        message =
+            "Too many wrong PINs for now. Unplug the key, plug it back in and "
+            "try again.";
+        break;
+      case Error::kHardPINBlock:
+        message =
+            "This key is locked after too many wrong PINs. Reset it to use it "
+            "again.";
+        break;
+      case Error::kNoPINSet:
+        message =
+            "This key has no PIN. Set one first, then add fingerprints to it.";
+        break;
+      case Error::kAuthenticatorMissingBioEnrollment:
+        message = "This security key has no fingerprint sensor.";
+        break;
+      case Error::kForcePINChange:
+        message = "This key needs a new PIN first. Set one, then try again.";
+        break;
+    }
+    Cancel();
+    Finish("failed", std::move(message));
+  }
+
   struct Signin {
     std::vector<uint8_t> id;
     std::string site;
@@ -388,6 +624,9 @@ class SecurityKeys : public Section {
 
   std::unique_ptr<device::FidoDiscoveryFactory> discovery_;
   std::unique_ptr<device::CredentialManagementHandler> signins_;
+  std::unique_ptr<device::BioEnrollmentHandler> bio_;
+  device::BioEnrollmentHandler::SensorInfo sensor_;
+  bool enrolling_ = false;
   base::OnceCallback<void(std::string)> provide_pin_;
   std::vector<Signin> list_;
   bool unlocked_ = false;
