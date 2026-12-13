@@ -13,12 +13,14 @@ struct PasswordsPage: View {
     @State private var query = ""
     @State private var open: Snapshot.Password?
     @State private var adding = false
+    /// Shows only the passwords with this checkup issue.
+    @State private var issue: String?
 
     private var shown: [Snapshot.Password] {
         let all = store.state.passwords.sorted {
             ($0.site.lowercased(), $0.username.lowercased())
                 < ($1.site.lowercased(), $1.username.lowercased())
-        }
+        }.filter { issue == nil || $0.issues.contains(issue!) }
         let words = query.trimmingCharacters(in: .whitespaces).lowercased()
         if words.isEmpty { return all }
         return all.filter {
@@ -29,7 +31,18 @@ struct PasswordsPage: View {
 
     var body: some View {
         Form {
+            if store.state.passwordsReady && !store.state.passwords.isEmpty {
+                Checkup(passwords: store.state.passwords, issue: $issue)
+            }
             Section {
+                if issue != nil {
+                    LabeledContent {
+                        Button("Show All") { issue = nil }
+                    } label: {
+                        Text(Issue.title(issue ?? "", count: shown.count))
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 if !store.state.passwordsReady {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
@@ -48,10 +61,12 @@ struct PasswordsPage: View {
                         Text("No passwords match “\(query)”.").foregroundStyle(.secondary)
                     }
                 }
-                Button("Add Password…") { adding = true }
-                    .disabled(!store.state.passwordsReady)
+                if issue == nil {
+                    Button("Add Password…") { adding = true }
+                        .disabled(!store.state.passwordsReady)
+                }
             } header: {
-                Header("Saved Passwords")
+                Header(issue == nil ? "Saved Passwords" : "Passwords to Change")
             } footer: {
                 Footer("Stead asks for Touch ID or your Mac’s password before it shows one.")
             }
@@ -97,6 +112,12 @@ struct PasswordsPage: View {
                 } footer: {
                     Footer("You asked Stead never to offer to save passwords on these sites.")
                 }
+            }
+        }
+        .onChange(of: store.state.passwords) { _, passwords in
+            // Once every one of them is fixed, the whole list comes back.
+            if let issue, !passwords.contains(where: { $0.issues.contains(issue) }) {
+                self.issue = nil
             }
         }
         .sheet(item: $open) { password in
@@ -227,6 +248,82 @@ private struct Monogram: View {
     }
 }
 
+/// The checkup's words for each issue.
+enum Issue {
+    static let order = ["leaked", "reused", "weak"]
+
+    static func tag(_ issue: String) -> String {
+        switch issue {
+        case "leaked": "Leaked"
+        case "reused": "Reused"
+        default: "Weak"
+        }
+    }
+
+    static func title(_ issue: String, count: Int) -> String {
+        let one = count == 1
+        switch issue {
+        case "leaked": return one ? "1 leaked password" : "\(count) leaked passwords"
+        case "reused": return one ? "1 reused password" : "\(count) reused passwords"
+        default: return one ? "1 weak password" : "\(count) weak passwords"
+        }
+    }
+
+    static func detail(_ issue: String) -> String {
+        switch issue {
+        case "leaked": "A data breach exposed these. Change them now."
+        case "reused": "Used on more than one site, so one leak opens the others."
+        default: "Short or common enough to guess."
+        }
+    }
+
+    static func advice(_ issue: String) -> String {
+        switch issue {
+        case "leaked": "A data breach exposed this password. Change it on the site now."
+        case "reused": "You use this password on another site too. Give each site its own."
+        default: "This password is easy to guess. Change it on the site to a stronger one."
+        }
+    }
+}
+
+/// Weak and reused passwords, found on this Mac without sending them anywhere.
+private struct Checkup: View {
+    let passwords: [Snapshot.Password]
+    @Binding var issue: String?
+
+    var body: some View {
+        let counts = Issue.order.map { kind in
+            (kind, passwords.filter { $0.issues.contains(kind) }.count)
+        }.filter { $0.1 > 0 }
+        Section {
+            if counts.isEmpty {
+                LabeledContent {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                } label: {
+                    Labelled(
+                        title: "No weak or reused passwords",
+                        detail: "Stead checks them on your Mac. They never leave it.")
+                }
+            }
+            ForEach(counts, id: \.0) { kind, count in
+                LabeledContent {
+                    Button(issue == kind ? "Showing" : "Show") { issue = kind }
+                        .disabled(issue == kind)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(kind == "leaked" ? .red : .orange)
+                        Labelled(title: Issue.title(kind, count: count), detail: Issue.detail(kind))
+                    }
+                }
+            }
+        } header: {
+            Header("Checkup")
+        }
+    }
+}
+
 private struct PasswordRow: View {
     let password: Snapshot.Password
     let action: () -> Void
@@ -244,6 +341,15 @@ private struct PasswordRow: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
+                ForEach(password.issues, id: \.self) { issue in
+                    Text(Issue.tag(issue))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(issue == "leaked" ? .red : .orange)
+                        .padding(.horizontal, 6)
+                        .frame(height: 17)
+                        .background(
+                            Capsule().fill((issue == "leaked" ? Color.red : .orange).opacity(0.14)))
+                }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tertiary)
@@ -298,6 +404,15 @@ private struct PasswordDetail: View {
         }
     }
 
+    /// Where the site lets you change it: the well-known address most sites
+    /// answer, as Safari and Chrome use.
+    private var changeURL: String? {
+        guard let url = URL(string: password.url), let scheme = url.scheme,
+              scheme == "https" || scheme == "http", let host = url.host
+        else { return nil }
+        return "\(scheme)://\(host)/.well-known/change-password"
+    }
+
     private var details: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
@@ -311,6 +426,22 @@ private struct PasswordDetail: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
+                }
+            }
+            ForEach(password.issues, id: \.self) { issue in
+                Label {
+                    Text(Issue.advice(issue))
+                        .font(.system(size: 12))
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(issue == "leaked" ? .red : .orange)
+                }
+            }
+            if !password.issues.isEmpty, let change = changeURL {
+                Button("Change on Site…") {
+                    store.open(change)
+                    close()
                 }
             }
             VStack(spacing: 0) {

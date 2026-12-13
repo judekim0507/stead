@@ -131,6 +131,8 @@ struct Snapshot: Codable {
         var url: String
         var username: String
         var hasNote: Bool
+        /// What the checkup found: "leaked", "weak" or "reused".
+        var issues: [String] = []
     }
     struct Address: Codable, Identifiable, Hashable {
         struct Fields: Codable, Hashable {

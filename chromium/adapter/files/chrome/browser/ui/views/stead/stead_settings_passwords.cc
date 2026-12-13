@@ -7,7 +7,10 @@
 // passwords themselves. Sites and usernames are in the snapshot; a password
 // leaves only in the reply to "password_reveal", which the window asks for
 // after the person proves who they are (Touch ID or the Mac's password).
+// Each one is checked on this Mac, never against a server, for being weak or
+// used on more than one site.
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,6 +38,7 @@
 #include "components/password_manager/core/browser/password_manager_util.h"
 #include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/ui/credential_ui_entry.h"
+#include "components/password_manager/core/browser/ui/insecure_credentials_manager.h"
 #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
 #include "url/gurl.h"
 
@@ -74,7 +78,11 @@ const std::string* FindString(const base::Value& value, std::string_view key) {
   return dict ? dict->FindString(key) : nullptr;
 }
 
-class Passwords : public Section, public SavedPasswordsPresenter::Observer {
+using password_manager::InsecureCredentialsManager;
+
+class Passwords : public Section,
+                  public SavedPasswordsPresenter::Observer,
+                  public InsecureCredentialsManager::Observer {
  public:
   Passwords(Profile* profile, base::RepeatingClosure changed, Emit emit)
       : Section(profile, std::move(changed), std::move(emit)) {
@@ -90,15 +98,37 @@ class Passwords : public Section, public SavedPasswordsPresenter::Observer {
     base::ListValue passwords;
     base::ListValue blocked;
     if (ready_) {
+      // What the checkup found: "leaked", "weak" or "reused", by login.
+      std::map<std::string, base::ListValue> issues;
+      if (insecure_) {
+        for (const CredentialUIEntry& credential :
+             insecure_->GetInsecureCredentialEntries()) {
+          base::ListValue& found = issues[Key(credential)];
+          if ((credential.IsLeaked() || credential.IsPhished()) &&
+              !credential.IsMuted()) {
+            found.Append("leaked");
+          }
+          if (credential.IsWeak()) {
+            found.Append("weak");
+          }
+          if (credential.IsReused()) {
+            found.Append("reused");
+          }
+        }
+      }
       for (const CredentialUIEntry& credential :
            presenter_->GetSavedPasswords()) {
+        const std::string key = Key(credential);
+        auto it = issues.find(key);
         passwords.Append(
             base::DictValue()
-                .Set("id", Key(credential))
+                .Set("id", key)
                 .Set("site", SiteName(credential))
                 .Set("url", credential.GetURL().spec())
                 .Set("username", base::UTF16ToUTF8(credential.username))
-                .Set("has_note", !credential.note.empty()));
+                .Set("has_note", !credential.note.empty())
+                .Set("issues", it == issues.end() ? base::ListValue()
+                                                  : std::move(it->second)));
       }
       for (const CredentialUIEntry& credential :
            presenter_->GetBlockedSites()) {
@@ -148,6 +178,9 @@ class Passwords : public Section, public SavedPasswordsPresenter::Observer {
 
   void Shown() override { Start(); }
 
+  // InsecureCredentialsManager::Observer:
+  void OnInsecureCredentialsChanged() override { changed().Run(); }
+
   // SavedPasswordsPresenter::Observer:
   void OnEdited(const CredentialUIEntry&) override { changed().Run(); }
   void OnSavedPasswordsChanged(
@@ -173,6 +206,8 @@ class Passwords : public Section, public SavedPasswordsPresenter::Observer {
         AccountPasswordStoreFactory::GetForProfile(
             profile(), ServiceAccessType::EXPLICIT_ACCESS));
     observation_.Observe(presenter_.get());
+    insecure_ = std::make_unique<InsecureCredentialsManager>(presenter_.get());
+    insecure_observation_.Observe(insecure_.get());
     presenter_->Init(base::BindOnce(&Passwords::OnReady,
                                     weak_factory_.GetWeakPtr()));
   }
@@ -264,6 +299,8 @@ class Passwords : public Section, public SavedPasswordsPresenter::Observer {
 
   void OnReady() {
     ready_ = true;
+    insecure_->StartWeakCheck();
+    insecure_->StartReuseCheck();
     changed().Run();
   }
 
@@ -361,6 +398,10 @@ class Passwords : public Section, public SavedPasswordsPresenter::Observer {
   base::ScopedObservation<SavedPasswordsPresenter,
                           SavedPasswordsPresenter::Observer>
       observation_{this};
+  std::unique_ptr<InsecureCredentialsManager> insecure_;
+  base::ScopedObservation<InsecureCredentialsManager,
+                          InsecureCredentialsManager::Observer>
+      insecure_observation_{this};
   bool ready_ = false;
   base::WeakPtrFactory<Passwords> weak_factory_{this};
 };
