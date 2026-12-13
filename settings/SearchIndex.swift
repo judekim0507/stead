@@ -23,6 +23,9 @@ struct SettingEntry: Identifiable, Hashable {
     var sheet: String? = nil
     /// Its own picture, in place of the page's symbol.
     var image: Image? = nil
+    /// An answer, not a place: something Chrome has that Stead doesn't,
+    /// and what to do instead. Opening it does nothing.
+    var isNote = false
 
     enum Image: Hashable {
         case favicon(Data?, host: String)
@@ -34,6 +37,7 @@ struct SettingEntry: Identifiable, Hashable {
     /// Page › Section, as a result shows where it lives.
     var breadcrumb: String {
         if isPage { return "Page" }
+        if isNote { return "Not in Stead" }
         var parts = [page.title]
         if let site, let kind = SiteKind.named(site), kind.title != title { parts.append(kind.title) }
         if site == "handlers", section == nil { parts.append(HandlersPage.title) }
@@ -56,7 +60,26 @@ extension SettingEntry {
         SettingEntry(page: page, title: title, section: section, terms: terms)
     }
 
-    static let all: [SettingEntry] = Page.allCases.map { page in
+    /// What people look for from Chrome that Stead leaves out.
+    private static let notes: [SettingEntry] = [
+        SettingEntry(
+            page: .about, title: "Sync and Google Account",
+            detail: "Stead doesn’t sign in to Google: your data stays on this Mac. Export passwords and bookmarks to move them.",
+            terms: ["sync", "google account", "sign in to chrome", "chrome sync", "turn on sync", "signed in"],
+            symbol: "person.crop.circle.badge.xmark", isNote: true),
+        SettingEntry(
+            page: .about, title: "Safe Browsing",
+            detail: "Stead doesn’t send the pages you visit to Google to check them.",
+            terms: ["safe browsing", "enhanced protection", "standard protection", "phishing", "malware"],
+            symbol: "checkmark.shield", isNote: true),
+        SettingEntry(
+            page: .about, title: "Home button",
+            detail: "Stead has no home button. General › Open with picks what a new window shows.",
+            terms: ["home button", "show home button", "home page button"],
+            symbol: "house", isNote: true),
+    ]
+
+    static let all: [SettingEntry] = notes + Page.allCases.map { page in
         SettingEntry(page: page, title: page.title, terms: [page.label] + page.keywords, isPage: true)
     } + pages + SiteKind.all.map { kind in
         SettingEntry(
@@ -68,6 +91,7 @@ extension SettingEntry {
 
     private static let extraSiteTerms: [String: [String]] = [
         "location": ["gps", "where i am", "geolocation"],
+        "idle": ["idle detection", "away", "screen lock"],
         "camera": ["webcam", "video call"],
         "microphone": ["mic", "audio input", "voice"],
         "notifications": ["push", "alerts", "spam"],
@@ -113,7 +137,7 @@ extension SettingEntry {
         e(.appearance, "Show shortcuts", section: "New Tab", ["new tab page", "most visited", "tiles", "speed dial", "ntp"]),
         e(.appearance, "Shortcuts", section: "New Tab", ["most visited", "custom links", "my shortcuts"]),
         e(.appearance, "Background", section: "New Tab", ["wallpaper", "new tab image", "picture", "customize"]),
-        e(.appearance, "Standard", section: "Fonts", ["font", "typeface", "default font"]),
+        e(.appearance, "Standard", section: "Fonts", ["font", "typeface", "default font", "custom fonts", "customize fonts"]),
         e(.appearance, "Serif", section: "Fonts", ["font", "typeface", "times"]),
         e(.appearance, "Sans-serif", section: "Fonts", ["font", "typeface", "helvetica", "arial"]),
         e(.appearance, "Monospace", section: "Fonts", ["font", "typeface", "fixed width", "code font", "courier"]),
@@ -135,7 +159,7 @@ extension SettingEntry {
         e(.privacy, "Ask sites not to track you", section: "Tracking", ["do not track", "dnt", "gpc", "tracking"]),
         e(.privacy, "Tell sites the page you came from", section: "Tracking", ["referrer", "referer", "referral"]),
         e(.privacy, "Clear cookies when you quit", section: "Tracking", ["delete cookies on exit", "session cookies", "clear on exit"]),
-        e(.privacy, "Preload pages", section: "Tracking", ["prefetch", "preload", "prerender", "speed"]),
+        e(.privacy, "Preload pages", section: "Tracking", ["prefetch", "preload", "preloading", "prerender", "speed"]),
         e(.privacy, "Vary canvas images", section: "Fingerprinting", ["canvas", "fingerprinting", "fingerprint"]),
         e(.privacy, "Vary text measurements", section: "Fingerprinting", ["measuretext", "fingerprinting", "fingerprint"]),
         e(.privacy, "Vary element sizes", section: "Fingerprinting", ["client rects", "fingerprinting", "fingerprint"]),
@@ -195,7 +219,7 @@ extension SettingEntry {
         e(.extensions, "Load an unpacked extension", section: "Developer", ["unpacked", "load folder", "manifest"]),
 
         // System
-        e(.system, "Memory Saver", section: "Performance", ["memory", "ram", "tab discarding", "sleeping tabs", "performance"]),
+        e(.system, "Memory Saver", section: "Performance", ["memory", "ram", "tab discarding", "sleeping tabs", "performance", "inactive tabs"]),
         e(.system, "Free memory", "How soon Memory Saver puts tabs you aren’t using to sleep.", section: "Performance", ["memory saver level", "aggressive", "tab sleep", "discard"]),
         e(.system, "Keep a Site Active", section: "Performance", ["exceptions", "never sleep", "always active"]),
         e(.system, "Energy Saver", section: "Performance", ["battery", "power", "low power", "performance"]),

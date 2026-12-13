@@ -80,7 +80,7 @@ enum Page: String, CaseIterable, Identifiable {
              "history", "cache", "browsing data", "certificates", "keychain", "preload",
              "prefetch", "security key", "yubikey", "fido", "pin", "fingerprint", "passkey",
              "fingerprinting", "canvas", "webgl", "referrer", "client hints", "punycode",
-             "certificate transparency", "flags", "clear on exit", "old history"]
+             "certificate transparency", "flags", "clear on exit", "old history", "privacy guide"]
         case .history:
             ["history", "visited", "pages", "recent", "back", "forget"]
         case .bookmarks:
@@ -136,8 +136,11 @@ struct SettingsView: View {
         let entries = SettingsSearch.entries(store.state, experiments: store.experiments ?? [])
         let found = SettingsSearch.search(searchText, in: entries)
         // Nothing for what was typed: try it spelt the way settings spell it.
-        let correction = found.isEmpty ? SettingsSearch.corrected(searchText) : nil
-        let results = correction.map { SettingsSearch.search($0, in: entries) } ?? found
+        let fixed = found.isEmpty ? SettingsSearch.corrected(searchText) : nil
+        let refound = fixed.map { SettingsSearch.search($0, in: entries) } ?? []
+        // A correction that finds nothing either isn't one.
+        let correction = refound.isEmpty ? nil : fixed
+        let results = correction == nil ? found : refound
         HStack(spacing: 0) {
             Sidebar(
                 query: $query, results: results, searching: $searching,
@@ -186,6 +189,8 @@ struct SettingsView: View {
     }
 
     private func open(_ entry: SettingEntry) {
+        // A note is its own answer: it stays on show.
+        guard !entry.isNote else { return }
         store.open(entry)
         query = ""
         searching = false
@@ -514,9 +519,18 @@ private struct HistoryButtons: View {
     @EnvironmentObject var store: Store
 
     var body: some View {
-        HStack(spacing: 0) {
+        let arrows = HStack(spacing: 0) {
             arrow("chevron.left", "Back", enabled: !store.back.isEmpty, key: "[") { store.goBack() }
             arrow("chevron.right", "Forward", enabled: !store.forward.isEmpty, key: "]") { store.goForward() }
+        }
+        .padding(.horizontal, 3)
+        // One pill of glass, as a toolbar's back and forward.
+        if #available(macOS 26.0, *) {
+            arrows.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            arrows
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
         }
     }
 
@@ -526,7 +540,7 @@ private struct HistoryButtons: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
-                .frame(width: 24, height: 24)
+                .frame(width: 30, height: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -546,9 +560,40 @@ private struct Detail: View {
         let origin = store.page == .sites ? store.site.flatMap(OriginPage.origin) : nil
         let handlers = store.page == .sites && store.site == "handlers"
         let nested = kind != nil || origin != nil || handlers
-        VStack(spacing: 0) {
+        Group {
+            switch store.page {
+            case .general: GeneralPage()
+            case .appearance: AppearancePage()
+            case .search: SearchPage()
+            case .privacy: PrivacyPage()
+            case .history: HistoryPage()
+            case .bookmarks: BookmarksPage()
+            case .downloads: DownloadsPage()
+            case .sites:
+                if let kind {
+                    SiteDetailPage(kind: kind)
+                } else if let origin {
+                    OriginPage(origin: origin).id(origin)
+                } else if handlers {
+                    HandlersPage()
+                } else {
+                    SitesPage()
+                }
+            case .passwords: PasswordsPage()
+            case .autofill: AutofillPage()
+            case .extensions: ExtensionsPage()
+            case .system: SystemPage()
+            case .about: AboutPage()
+            case .experiments: ExperimentsPage()
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .environment(\.reveal, store.reveal)
+        .background(RevealSeeker(reveal: store.reveal))
+        .titleBar {
             HStack(spacing: 9) {
-                HistoryButtons()
                 if nested {
                     // Up to Websites, which holds this page.
                     Button(Page.sites.title) { store.site = nil }
@@ -569,44 +614,10 @@ private struct Detail: View {
                         .font(.system(size: 15, weight: .bold))
                 }
                 Spacer()
+                HistoryButtons()
             }
-            .padding(.leading, 12)
-            .frame(height: SettingsWindow.titlebar)
-            // Rows scroll under the title, not through it.
-            .background(Color(nsColor: .windowBackgroundColor))
-            .zIndex(1)
-            Group {
-                switch store.page {
-                case .general: GeneralPage()
-                case .appearance: AppearancePage()
-                case .search: SearchPage()
-                case .privacy: PrivacyPage()
-                case .history: HistoryPage()
-                case .bookmarks: BookmarksPage()
-                case .downloads: DownloadsPage()
-                case .sites:
-                    if let kind {
-                        SiteDetailPage(kind: kind)
-                    } else if let origin {
-                        OriginPage(origin: origin).id(origin)
-                    } else if handlers {
-                        HandlersPage()
-                    } else {
-                        SitesPage()
-                    }
-                case .passwords: PasswordsPage()
-                case .autofill: AutofillPage()
-                case .extensions: ExtensionsPage()
-                case .system: SystemPage()
-                case .about: AboutPage()
-                case .experiments: ExperimentsPage()
-                }
-            }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .contentMargins(.top, 0, for: .scrollContent)
-            .environment(\.reveal, store.reveal)
-            .background(RevealSeeker(reveal: store.reveal))
+            .padding(.leading, 20)
+            .padding(.trailing, 14)
         }
     }
 }

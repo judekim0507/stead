@@ -17,28 +17,7 @@ struct SearchResults: View {
     let open: (SettingEntry) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Tile(symbol: "magnifyingglass", size: 24)
-                Text("Search")
-                    .font(.system(size: 15, weight: .bold))
-                Spacer()
-                if corrected, !results.isEmpty {
-                    Text("Showing results for “\(query)”")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                } else if !results.isEmpty {
-                    Text(results.count == 1 ? "1 result" : "\(results.count) results")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            }
-            .padding(.leading, 22)
-            .padding(.trailing, 20)
-            .frame(height: SettingsWindow.titlebar)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .zIndex(1)
+        Group {
             if results.isEmpty {
                 Empty(query: query)
             } else {
@@ -62,6 +41,26 @@ struct SearchResults: View {
                     }
                 }
             }
+        }
+        .titleBar {
+            HStack(spacing: 9) {
+                Tile(symbol: "magnifyingglass", size: 24)
+                Text("Search")
+                    .font(.system(size: 15, weight: .bold))
+                Spacer()
+                if corrected, !results.isEmpty {
+                    Text("Showing results for “\(query)”")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else if !results.isEmpty {
+                    Text(results.count == 1 ? "1 result" : "\(results.count) results")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, 20)
         }
     }
 }
@@ -124,8 +123,9 @@ private struct ResultRow: View {
                     if let detail = entry.detail {
                         Text(detail)
                             .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
+                            .foregroundStyle(entry.isNote ? .secondary : .tertiary)
+                            .lineLimit(entry.isNote ? 3 : 1)
+                            .fixedSize(horizontal: false, vertical: entry.isNote)
                             .truncationMode(.tail)
                     }
                 }
@@ -143,7 +143,7 @@ private struct ResultRow: View {
                 Image(systemName: "return")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .opacity(selected ? 1 : 0)
+                    .opacity(selected && !entry.isNote ? 1 : 0)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 10)

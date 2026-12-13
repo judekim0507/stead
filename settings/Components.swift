@@ -441,3 +441,137 @@ func openSystem(_ target: String) {
         NSWorkspace.shared.openApplication(at: app, configuration: .init())
     }
 }
+
+// MARK: - Title bar
+
+extension View {
+    /// A page's title bar, which its rows scroll under, blurring more the
+    /// further under they go.
+    func titleBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        modifier(TitleBar(bar: bar()))
+    }
+}
+
+private struct TitleBar<Bar: View>: ViewModifier {
+    let bar: Bar
+    /// How far below the bar the blur trails off.
+    private let fade: CGFloat = 26
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(SystemEdgeHidden())
+            .safeAreaInset(edge: .top, spacing: 0) {
+                bar.frame(height: SettingsWindow.titlebar)
+                    .frame(maxWidth: .infinity)
+                    .background(alignment: .top) {
+                        ProgressiveBlur(solid: SettingsWindow.titlebar - 14, fade: fade + 14)
+                            .frame(height: SettingsWindow.titlebar + fade)
+                            .allowsHitTesting(false)
+                    }
+            }
+    }
+}
+
+/// The system's own hard edge would stack on top of ours.
+private struct SystemEdgeHidden: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+    }
+}
+
+/// Blur that is full over `solid` points, then lets go over `fade` more,
+/// as one continuous radius: never a step or a seam.
+struct ProgressiveBlur: View {
+    let solid: CGFloat
+    let fade: CGFloat
+
+    var body: some View {
+        let total = solid + fade
+        ZStack {
+            VariableBlur(radius: 14, solid: solid / total)
+            // The bar reads as the window's own ground.
+            LinearGradient(
+                stops: [
+                    .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.7), location: 0),
+                    .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.45), location: solid / total),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
+        }
+    }
+}
+
+/// Core Animation's variable blur over what's behind it in this window: full
+/// radius down to `solid` (a fraction of its height), then easing to none.
+private struct VariableBlur: NSViewRepresentable {
+    let radius: CGFloat
+    let solid: CGFloat
+
+    func makeNSView(context: Context) -> VariableBlurView {
+        VariableBlurView(radius: radius, solid: solid)
+    }
+
+    func updateNSView(_ view: VariableBlurView, context: Context) {}
+}
+
+final class VariableBlurView: NSView {
+    private let backdrop: CALayer?
+
+    init(radius: CGFloat, solid: CGFloat) {
+        backdrop = Self.makeBackdrop(radius: radius, solid: solid)
+        super.init(frame: .zero)
+        wantsLayer = true
+        if let backdrop { layer?.addSublayer(backdrop) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backdrop?.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// A CABackdropLayer with a "variableBlur" filter, whose mask image says
+    /// how strong the blur is where: the one way to blur progressively.
+    private static func makeBackdrop(radius: CGFloat, solid: CGFloat) -> CALayer? {
+        guard let backdropClass = NSClassFromString("CABackdropLayer") as? CALayer.Type,
+              let filterClass = NSClassFromString("CAFilter") as? NSObject.Type,
+              let made = filterClass.perform(NSSelectorFromString("filterWithType:"), with: "variableBlur"),
+              let filter = made.takeUnretainedValue() as? NSObject,
+              let mask = maskImage(solid: solid)
+        else { return nil }
+        filter.setValue(radius, forKey: "inputRadius")
+        filter.setValue(mask, forKey: "inputMaskImage")
+        filter.setValue(true, forKey: "inputNormalizeEdges")
+        let backdrop = backdropClass.init()
+        backdrop.filters = [filter]
+        return backdrop
+    }
+
+    /// Opaque at the top (full blur) to `solid`, then an eased fade to clear.
+    private static func maskImage(solid: CGFloat) -> CGImage? {
+        let height = 100
+        guard let context = CGContext(
+            data: nil, width: 1, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+        else { return nil }
+        for row in 0..<height {
+            // Row 0 is the image's bottom.
+            let y = 1 - CGFloat(row) / CGFloat(height - 1)
+            let t = y <= solid ? 0 : (y - solid) / max(1 - solid, 0.001)
+            let alpha = 1 - t * t * (3 - 2 * t)
+            context.setFillColor(gray: 0, alpha: alpha)
+            context.fill(CGRect(x: 0, y: row, width: 1, height: 1))
+        }
+        return context.makeImage()
+    }
+}
