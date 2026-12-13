@@ -353,6 +353,47 @@ final class Store: ObservableObject {
     @Published var page: Page = .general
     /// Within Websites, the permission on show.
     @Published var site: String?
+    /// Where the window is: a page, and within Websites what it shows.
+    struct Place: Equatable {
+        var page: Page
+        var site: String?
+    }
+    var place: Place { Place(page: page, site: site) }
+    /// Places to go Back and Forward to, nearest last.
+    @Published private(set) var back: [Place] = []
+    @Published private(set) var forward: [Place] = []
+    private var stepping = false
+
+    /// Records leaving `old`, unless Back or Forward is what moved.
+    func went(from old: Place) {
+        if stepping {
+            stepping = false
+            return
+        }
+        back.append(old)
+        if back.count > 50 { back.removeFirst() }
+        forward.removeAll()
+    }
+
+    func goBack() {
+        guard let target = back.popLast() else { return }
+        forward.append(place)
+        go(to: target)
+    }
+
+    func goForward() {
+        guard let target = forward.popLast() else { return }
+        back.append(place)
+        go(to: target)
+    }
+
+    private func go(to target: Place) {
+        guard target != place else { return }
+        stepping = true
+        page = target.page
+        site = target.site
+    }
+
     /// The setting a search result asked to see: its page scrolls to the row
     /// with this title and lights it for a moment.
     @Published var reveal: Reveal?

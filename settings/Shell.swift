@@ -165,6 +165,7 @@ struct SettingsView: View {
                 .hidden()
         }
         .onChange(of: query) { _, _ in selected = 0 }
+        .onChange(of: store.place) { old, _ in store.went(from: old) }
         .onChange(of: store.page, initial: true) { _, page in
             SettingsWindow.shared.retitle(page.title)
         }
@@ -494,6 +495,35 @@ private struct SidebarRow: View {
 
 // MARK: - Detail
 
+/// Back and Forward through the pages shown, as in System Settings.
+private struct HistoryButtons: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        HStack(spacing: 0) {
+            arrow("chevron.left", "Back", enabled: !store.back.isEmpty, key: "[") { store.goBack() }
+            arrow("chevron.right", "Forward", enabled: !store.forward.isEmpty, key: "]") { store.goForward() }
+        }
+    }
+
+    private func arrow(
+        _ symbol: String, _ label: String, enabled: Bool, key: KeyEquivalent, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(enabled ? .primary : .tertiary)
+        .disabled(!enabled)
+        .keyboardShortcut(key, modifiers: .command)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
 private struct Detail: View {
     @EnvironmentObject var store: Store
 
@@ -504,17 +534,16 @@ private struct Detail: View {
         let nested = kind != nil || origin != nil || handlers
         VStack(spacing: 0) {
             HStack(spacing: 9) {
+                HistoryButtons()
                 if nested {
-                    Button {
-                        store.site = nil
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Websites")
+                    // Up to Websites, which holds this page.
+                    Button(Page.sites.title) { store.site = nil }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                     Tile(symbol: kind?.symbol ?? (handlers ? HandlersPage.symbol : "globe"), size: 24)
                     Text(kind?.title ?? origin.map(OriginPage.display) ?? HandlersPage.title)
                         .font(.system(size: 15, weight: .bold))
@@ -527,7 +556,7 @@ private struct Detail: View {
                 }
                 Spacer()
             }
-            .padding(.leading, nested ? 14 : 22)
+            .padding(.leading, 12)
             .frame(height: SettingsWindow.titlebar)
             // Rows scroll under the title, not through it.
             .background(Color(nsColor: .windowBackgroundColor))
