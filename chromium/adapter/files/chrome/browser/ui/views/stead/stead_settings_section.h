@@ -118,6 +118,7 @@ STEAD_SECTION(SiteData);
 STEAD_SECTION(Handlers);
 STEAD_SECTION(SecurityKeys);
 STEAD_SECTION(Flags);
+STEAD_SECTION(History);
 #undef STEAD_SECTION
 
 }  // namespace stead::settings

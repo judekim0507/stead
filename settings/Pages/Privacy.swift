@@ -107,7 +107,9 @@ struct PrivacyPage: View {
                 FlagRow(
                     title: "Keep history older than three months",
                     flag: "keep-old-history")
-                ActionRow(title: "History", button: "Show…") { store.open("chrome://history") }
+                ActionRow(title: "History", detail: "The pages you’ve visited.", button: "Show") {
+                    store.page = .history
+                }
             }
         }
         .sheet(isPresented: $clearing) {
@@ -205,7 +207,7 @@ private struct SecureDns: View {
     }
 }
 
-private struct ClearData: View {
+struct ClearData: View {
     @EnvironmentObject var store: Store
     @Binding var shown: Bool
     @State private var range = "hour"

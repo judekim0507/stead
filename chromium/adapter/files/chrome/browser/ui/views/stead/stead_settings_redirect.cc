@@ -206,6 +206,9 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
   if (url.host() == chrome::kChromeUIExtensionsHost) {
     return NativeExtensionsPageFor(url);
   }
+  if (url.host() == chrome::kChromeUIHistoryHost) {
+    return "history";
+  }
   // Google Password Manager's page: every part of it is the Passwords page.
   if (url.host() == "password-manager") {
     return "passwords";
@@ -242,7 +245,7 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
   if (auto it = kPages.find(first); it != kPages.end()) {
     return std::string(it->second);
   }
-  // A page the window has nothing for, like security keys, stays on the web
+  // A page the window has nothing for, like Google AI, stays on the web
   // rather than dead-ending somewhere else.
   return std::nullopt;
 }

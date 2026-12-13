@@ -331,6 +331,26 @@ final class Store: ObservableObject {
     /// Why the last unpacked extension didn't load.
     @Published var extensionError: String?
     /// The latest word from a security key the window is talking to.
+    /// The latest page of a history query.
+    @Published var history: HistoryResult?
+    struct HistoryResult: Equatable {
+        let id = UUID()
+        var text: String
+        /// More rows of the query already shown, to go after them.
+        var append: Bool
+        var more: Bool
+        var entries: [HistoryEntry]
+    }
+    struct HistoryEntry: Equatable, Identifiable {
+        var url: String
+        var title: String
+        var time: Date
+        var icon: Data?
+        var id: String { "\(url) \(time.timeIntervalSince1970)" }
+    }
+    /// Counts deletions made elsewhere, like clearing browsing data.
+    @Published var historyChanged = 0
+
     @Published var securityKey: SecurityKeyEvent?
     struct SecurityKeyEvent: Equatable {
         let id = UUID()
@@ -441,6 +461,20 @@ final class Store: ObservableObject {
                 remaining: event["remaining"] as? Int,
                 total: event["total"] as? Int,
                 hint: event["hint"] as? String ?? "")
+        case "history":
+            history = HistoryResult(
+                text: event["text"] as? String ?? "",
+                append: event["append"] as? Bool ?? false,
+                more: event["more"] as? Bool ?? false,
+                entries: (event["entries"] as? [[String: Any]] ?? []).map {
+                    HistoryEntry(
+                        url: $0["url"] as? String ?? "",
+                        title: $0["title"] as? String ?? "",
+                        time: Date(timeIntervalSince1970: ($0["time"] as? Double ?? 0) / 1000),
+                        icon: ($0["icon"] as? String).flatMap { Data(base64Encoded: $0) })
+                })
+        case "history_changed":
+            historyChanged += 1
         case "passwords_imported":
             if event["ok"] as? Bool ?? false {
                 let count = event["imported"] as? Int ?? 0
@@ -506,7 +540,6 @@ final class Store: ObservableObject {
         send(text)
     }
 
-    /// A two-way binding onto one snapshot value.
     /// A flag's switch; `inverted` for settings that say the opposite.
     func flag(_ name: String, inverted: Bool = false) -> Binding<Bool> {
         Binding(
@@ -528,6 +561,7 @@ final class Store: ObservableObject {
             })
     }
 
+    /// A two-way binding onto one snapshot value.
     func binding<T>(_ path: WritableKeyPath<Snapshot, T>, _ key: String) -> Binding<T> {
         Binding(
             get: { self.state[keyPath: path] },
