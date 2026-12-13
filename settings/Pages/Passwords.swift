@@ -224,7 +224,7 @@ func copySecret(_ text: String) {
 
 // MARK: - Rows
 
-private struct Monogram: View {
+struct Monogram: View {
     let site: String
     var size: CGFloat = 26
 

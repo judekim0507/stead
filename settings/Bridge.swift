@@ -336,6 +336,14 @@ final class Store: ObservableObject {
         var hasPin = false
         var retries: Int?
         var minLength = 4
+        /// The PIN was asked for before: the last one was wrong.
+        var again = false
+        var signins: [SecurityKeySignin] = []
+    }
+    struct SecurityKeySignin: Equatable, Identifiable {
+        var id: String
+        var site: String
+        var user: String
     }
 
     var send: (String) -> Void = { _ in }
@@ -399,7 +407,13 @@ final class Store: ObservableObject {
                 message: event["message"] as? String ?? "",
                 hasPin: event["has_pin"] as? Bool ?? false,
                 retries: event["retries"] as? Int,
-                minLength: event["min_length"] as? Int ?? 4)
+                minLength: event["min_length"] as? Int ?? 4,
+                again: event["again"] as? Bool ?? false,
+                signins: (event["signins"] as? [[String: Any]] ?? []).map {
+                    SecurityKeySignin(
+                        id: $0["id"] as? String ?? "", site: $0["site"] as? String ?? "",
+                        user: $0["user"] as? String ?? "")
+                })
         case "passwords_imported":
             if event["ok"] as? Bool ?? false {
                 let count = event["imported"] as? Int ?? 0

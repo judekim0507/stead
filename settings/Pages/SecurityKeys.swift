@@ -11,13 +11,15 @@ struct SecurityKeySheet: View {
     @EnvironmentObject var store: Store
     let close: () -> Void
 
-    private enum Task { case pin, reset }
+    private enum Task { case pin, reset, signins }
     private enum Step: Equatable {
         case choose
         case touch
         case pin
         case working
         case confirm
+        case unlock
+        case signins
         case done(String)
         case failed(String)
     }
@@ -31,6 +33,8 @@ struct SecurityKeySheet: View {
     @State private var new = ""
     @State private var again = ""
     @State private var error: String?
+    @State private var signins: [Store.SecurityKeySignin] = []
+    @State private var removing: Store.SecurityKeySignin?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -46,15 +50,29 @@ struct SecurityKeySheet: View {
             receive(event)
         }
         .onDisappear { store.command("security_key_cancel") }
+        .confirmationDialog(
+            "Remove this sign-in from your key?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            presenting: removing
+        ) { signin in
+            Button("Remove", role: .destructive) {
+                let reply = store.request("security_key_delete", signin.id)
+                if !reply.ok { error = reply.error }
+            }
+        } message: { signin in
+            Text("You won’t be able to sign in to \(signin.site) with this key anymore.")
+        }
     }
 
     private var title: String {
         switch step {
         case .choose: "Security Keys"
+        case .unlock, .signins: "Sign-ins on Your Key"
         case .done: task == .pin ? "PIN Set" : "Key Reset"
-        case .failed: task == .pin ? "PIN Not Set" : "Key Not Reset"
+        case .failed: task == .pin ? "PIN Not Set" : task == .signins ? "Sign-ins Unavailable" : "Key Not Reset"
         default:
-            task == .reset ? "Reset Security Key"
+            task == .signins ? "Sign-ins on Your Key"
+                : task == .reset ? "Reset Security Key"
                 : step == .pin && hasPin ? "Change PIN" : step == .pin ? "Create a PIN" : "Security Key PIN"
         }
     }
@@ -75,11 +93,15 @@ struct SecurityKeySheet: View {
                     detail: "Sites can ask for it when you sign in with the key."
                 ) { start(.pin) }
                 Choice(
+                    symbol: "person.badge.key.fill", title: "See its sign-ins",
+                    detail: "The passkeys stored on the key, and removing them."
+                ) { start(.signins) }
+                Choice(
                     symbol: "arrow.counterclockwise", title: "Reset the key",
                     detail: "Erases its PIN and every sign-in on it."
                 ) { start(.reset) }
             }
-            Text("Its sign-ins and fingerprints are managed in [Stead’s web settings](chrome://settings/securityKeys).")
+            Text("A key’s fingerprints are managed in [Stead’s web settings](chrome://settings/securityKeys).")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .environment(\.openURL, OpenURLAction { url in
@@ -101,6 +123,57 @@ struct SecurityKeySheet: View {
                 }
             }
             .padding(.vertical, 6)
+        case .unlock:
+            VStack(alignment: .leading, spacing: 10) {
+                PINField(label: "PIN", text: $current)
+                Text(retries.map { $0 == 1 ? "1 try left before the key locks." : "\($0) tries left before the key locks." }
+                     ?? "Enter the key’s PIN to see what it holds.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                }
+            }
+        case .signins:
+            if signins.isEmpty {
+                Text("No sign-ins are stored on this key.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(signins) { signin in
+                            HStack(spacing: 10) {
+                                Monogram(site: signin.site)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(signin.site).lineLimit(1)
+                                    Text(signin.user.isEmpty ? "No username" : signin.user)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 8)
+                                RemoveButton(help: "Remove this sign-in from the key") {
+                                    removing = signin
+                                }
+                            }
+                            .padding(.vertical, 6)
+                            if signin.id != signins.last?.id { Divider() }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+                .frame(maxHeight: 260)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.05)))
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.red)
+            }
         case .pin:
             VStack(alignment: .leading, spacing: 10) {
                 if hasPin {
@@ -133,7 +206,7 @@ struct SecurityKeySheet: View {
 
     private var waitingTitle: String {
         switch step {
-        case .working: "Touch your security key."
+        case .working: task == .signins ? "Reading your security key…" : "Touch your security key."
         case .confirm: "Touch your security key again to reset it."
         default: "Plug in your security key and touch it."
         }
@@ -170,6 +243,13 @@ struct SecurityKeySheet: View {
                 Button("Save", action: save)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canSave)
+            case .unlock:
+                Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
+                Button("Continue", action: unlock)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(current.count < minLength)
+            case .signins:
+                Button("Done", action: close).keyboardShortcut(.defaultAction)
             default:
                 Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
             }
@@ -180,7 +260,22 @@ struct SecurityKeySheet: View {
         self.task = task
         error = nil
         step = .touch
-        store.command(task == .pin ? "security_key_pin" : "security_key_reset")
+        switch task {
+        case .pin: store.command("security_key_pin")
+        case .reset: store.command("security_key_reset")
+        case .signins: store.command("security_key_signins")
+        }
+    }
+
+    private func unlock() {
+        let reply = store.request("security_key_unlock", current)
+        current = ""
+        if reply.ok {
+            error = nil
+            step = .working
+        } else {
+            error = reply.error
+        }
     }
 
     private func save() {
@@ -212,6 +307,15 @@ struct SecurityKeySheet: View {
             step = .pin
         case "confirm":
             step = .confirm
+        case "unlock":
+            retries = event.retries
+            minLength = event.minLength
+            error = event.again ? "That PIN is wrong." : nil
+            step = .unlock
+        case "signins":
+            signins = event.signins
+            error = event.message.isEmpty ? nil : event.message
+            step = .signins
         case "done":
             step = .done(event.message)
         default:
