@@ -353,6 +353,13 @@ final class Store: ObservableObject {
     @Published var page: Page = .general
     /// Within Websites, the permission on show.
     @Published var site: String?
+    /// A search a link asked for (chrome://settings?search=…).
+    @Published var find: Find?
+    struct Find: Equatable {
+        let text: String
+        let token = UUID()
+    }
+
     /// Where the window is: a page, and within Websites what it shows.
     struct Place: Equatable {
         var page: Page
@@ -630,6 +637,10 @@ final class Store: ObservableObject {
 
     /// Shows a page by name: "search", or "sites/location" for a permission.
     func show(_ target: String) {
+        if target.hasPrefix("find:") {
+            find = Find(text: String(target.dropFirst(5)))
+            return
+        }
         let parts = target.split(separator: "/", maxSplits: 1).map(String.init)
         guard let first = parts.first, let page = Page(rawValue: first) else { return }
         self.page = page

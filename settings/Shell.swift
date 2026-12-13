@@ -166,6 +166,12 @@ struct SettingsView: View {
         }
         .onChange(of: query) { _, _ in selected = 0 }
         .onChange(of: store.place) { old, _ in store.went(from: old) }
+        .onChange(of: store.find, initial: true) { _, find in
+            guard let find else { return }
+            query = find.text
+            searching = true
+            store.find = nil
+        }
         .onChange(of: store.page, initial: true) { _, page in
             SettingsWindow.shared.retitle(page.title)
         }

@@ -37,7 +37,7 @@ struct SettingEntry: Identifiable, Hashable {
         var parts = [page.title]
         if let site, let kind = SiteKind.named(site), kind.title != title { parts.append(kind.title) }
         if site == "handlers", section == nil { parts.append(HandlersPage.title) }
-        if let section { parts.append(section) }
+        if let section, section != page.title, section != parts.last { parts.append(section) }
         return parts.joined(separator: " › ")
     }
 }

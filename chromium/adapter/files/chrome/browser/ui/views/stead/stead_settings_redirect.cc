@@ -225,6 +225,13 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
   }
   std::string_view path = url.path();
   path = base::TrimString(path, "/", base::TRIM_ALL);
+  // chrome://settings?search=cookies, as Chromium's own links and help
+  // pages use: the window's search, with that typed in.
+  std::string search;
+  if (path.empty() && net::GetValueForKeyInQuery(url, "search", &search) &&
+      !base::TrimWhitespaceASCII(search, base::TRIM_ALL).empty()) {
+    return "find:" + search;
+  }
   std::string_view first = path.substr(0, path.find('/'));
   if (first == "content" && first.size() < path.size()) {
     std::string_view name = path.substr(first.size() + 1);
