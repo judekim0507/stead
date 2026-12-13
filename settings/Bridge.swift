@@ -203,6 +203,27 @@ struct Snapshot: Codable {
     /// ungoogled-chromium's flags shown as settings, by internal name: 0 or 1
     /// for a switch, the option's index for a choice.
     var flags: [String: Int] = [:]
+    // Downloads, newest first
+    struct Download: Codable, Identifiable, Equatable {
+        var id: String
+        var name: String
+        var path: String
+        var url: String
+        /// "running", "done", "cancelled" or "failed".
+        var state: String
+        var received: Double
+        var total: Double
+        var speed: Double
+        var paused: Bool
+        /// The file was moved or deleted since.
+        var removed: Bool
+        var resumable: Bool
+        /// Waits for a yes before it finishes: its type can harm a Mac.
+        var dangerous: Bool
+        var started: Double
+    }
+    var downloads: [Download] = []
+    var downloadBubble = true
     var flagsRelaunch = false
     var memorySaver = false
     var memorySaverLevel = 1

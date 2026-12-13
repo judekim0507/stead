@@ -119,6 +119,7 @@ STEAD_SECTION(Handlers);
 STEAD_SECTION(SecurityKeys);
 STEAD_SECTION(Flags);
 STEAD_SECTION(History);
+STEAD_SECTION(Downloads);
 #undef STEAD_SECTION
 
 }  // namespace stead::settings

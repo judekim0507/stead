@@ -63,6 +63,7 @@ namespace perf = performance_manager::user_tuning::prefs;
 
 constexpr BooleanPref kBooleans[] = {
     {"ask_download", prefs::kPromptForDownload},
+    {"download_bubble", prefs::kDownloadBubblePartialViewEnabled},
     {"spellcheck", spellcheck::prefs::kSpellCheckEnable},
 };
 
@@ -87,7 +88,7 @@ class General : public Section {
   General(Profile* profile, base::RepeatingClosure changed, Emit emit)
       : Section(profile, std::move(changed), std::move(emit)) {
     LaunchedWithAcceleration();
-    Watch({prefs::kPromptForDownload,
+    Watch({prefs::kPromptForDownload, prefs::kDownloadBubblePartialViewEnabled,
            prefs::kDownloadDefaultDirectory, prefs::kDownloadExtensionsToOpen,
            prefs::kRestoreOnStartup, prefs::kURLsToRestoreOnStartup,
            language::prefs::kAcceptLanguages,

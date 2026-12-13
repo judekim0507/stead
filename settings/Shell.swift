@@ -7,7 +7,7 @@ import AppKit
 import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
-    case general, appearance, search, privacy, history, sites, passwords, autofill, extensions, system, about
+    case general, appearance, search, privacy, history, downloads, sites, passwords, autofill, extensions, system, about
 
     var id: String { rawValue }
 
@@ -18,6 +18,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .search: "Search"
         case .privacy: "Privacy & Security"
         case .history: "History"
+        case .downloads: "Downloads"
         case .sites: "Websites"
         case .passwords: "Passwords"
         case .autofill: "Autofill"
@@ -43,6 +44,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .search: "magnifyingglass"
         case .privacy: "hand.raised.fill"
         case .history: "clock.arrow.circlepath"
+        case .downloads: "arrow.down.circle.fill"
         case .sites: "globe"
         case .passwords: "key.fill"
         case .autofill: "creditcard.fill"
@@ -73,6 +75,8 @@ enum Page: String, CaseIterable, Identifiable {
              "certificate transparency", "flags", "clear on exit", "old history"]
         case .history:
             ["history", "visited", "pages", "recent", "back", "forget"]
+        case .downloads:
+            ["downloads", "files", "saved", "finder", "progress", "pause", "resume"]
         case .sites:
             ["permissions", "site settings", "location", "camera", "microphone", "notifications",
              "javascript", "images", "pop-ups", "popups", "sound", "clipboard", "usb", "bluetooth",
@@ -103,7 +107,8 @@ enum Page: String, CaseIterable, Identifiable {
 
     static let groups: [(String?, [Page])] = [
         (nil, [.general, .appearance, .search]),
-        ("Privacy & Security", [.privacy, .history, .sites, .passwords, .autofill]),
+        ("Privacy & Security", [.privacy, .sites, .passwords, .autofill]),
+        ("Library", [.history, .downloads]),
         ("Stead", [.extensions, .system, .about]),
     ]
 }
@@ -459,6 +464,7 @@ private struct Detail: View {
                 case .search: SearchPage()
                 case .privacy: PrivacyPage()
                 case .history: HistoryPage()
+                case .downloads: DownloadsPage()
                 case .sites:
                     if let kind {
                         SiteDetailPage(kind: kind)
