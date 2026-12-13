@@ -66,7 +66,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .privacy:
             ["cookies", "tracking", "https", "secure", "do not track", "dns", "doh", "clear",
              "history", "cache", "browsing data", "certificates", "keychain", "preload",
-             "prefetch"]
+             "prefetch", "security key", "yubikey", "fido", "pin"]
         case .sites:
             ["permissions", "site settings", "location", "camera", "microphone", "notifications",
              "javascript", "images", "pop-ups", "popups", "sound", "clipboard", "usb", "bluetooth",
@@ -74,7 +74,7 @@ enum Page: String, CaseIterable, Identifiable {
              "link handlers", "mailto", "protocol"] + SiteKind.all.map { $0.title.lowercased() }
         case .passwords:
             ["passwords", "sign in", "username", "login", "never saved", "passkeys", "import",
-             "export", "csv"]
+             "export", "csv", "checkup", "weak", "reused", "leaked"]
         case .autofill:
             ["autofill", "addresses", "payment", "cards", "credit card", "phone", "email",
              "payment methods"]

@@ -116,6 +116,7 @@ STEAD_SECTION(Autofill);
 STEAD_SECTION(Import);
 STEAD_SECTION(SiteData);
 STEAD_SECTION(Handlers);
+STEAD_SECTION(SecurityKeys);
 #undef STEAD_SECTION
 
 }  // namespace stead::settings

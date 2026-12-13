@@ -324,6 +324,17 @@ final class Store: ObservableObject {
     }
     /// Why the last unpacked extension didn't load.
     @Published var extensionError: String?
+    /// The latest word from a security key the window is talking to.
+    @Published var securityKey: SecurityKeyEvent?
+    struct SecurityKeyEvent: Equatable {
+        let id = UUID()
+        /// "pin", "pin_wrong", "confirm", "done" or "failed".
+        var step: String
+        var message = ""
+        var hasPin = false
+        var retries: Int?
+        var minLength = 4
+    }
 
     var send: (String) -> Void = { _ in }
     private var nextRequest = 1
@@ -380,6 +391,13 @@ final class Store: ObservableObject {
                 : PasswordsMessage(
                     title: "Passwords weren’t exported",
                     detail: event["error"] as? String ?? "")
+        case "security_key":
+            securityKey = SecurityKeyEvent(
+                step: event["step"] as? String ?? "failed",
+                message: event["message"] as? String ?? "",
+                hasPin: event["has_pin"] as? Bool ?? false,
+                retries: event["retries"] as? Int,
+                minLength: event["min_length"] as? Int ?? 4)
         case "passwords_imported":
             if event["ok"] as? Bool ?? false {
                 let count = event["imported"] as? Int ?? 0

@@ -9,6 +9,7 @@ import SwiftUI
 struct PrivacyPage: View {
     @EnvironmentObject var store: Store
     @State private var clearing = false
+    @State private var keys = false
 
     var body: some View {
         Form {
@@ -43,6 +44,11 @@ struct PrivacyPage: View {
                     detail: "Stead trusts the certificates in your Mac’s keychain.",
                     button: "Open Keychain Access…"
                 ) { openSystem("com.apple.keychainaccess") }
+                ActionRow(
+                    title: "Security keys",
+                    detail: "USB keys you sign in with. Set a PIN or reset one.",
+                    button: "Manage…"
+                ) { keys = true }
             }
             Section(header: Header("Browsing Data")) {
                 ActionRow(
@@ -56,6 +62,9 @@ struct PrivacyPage: View {
         .sheet(isPresented: $clearing) {
             ClearData(shown: $clearing)
         }
+        .sheet(isPresented: $keys) {
+            SecurityKeySheet { keys = false }
+        }
         .onAppear(perform: presentAsked)
         .onChange(of: store.sheet) { _, _ in presentAsked() }
     }
@@ -64,6 +73,9 @@ struct PrivacyPage: View {
         if store.sheet == "clear" {
             store.sheet = nil
             clearing = true
+        } else if store.sheet == "security_keys" {
+            store.sheet = nil
+            keys = true
         }
     }
 }
