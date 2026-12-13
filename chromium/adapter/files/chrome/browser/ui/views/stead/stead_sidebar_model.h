@@ -55,6 +55,15 @@ struct SuggestionSnapshot {
   bool operator==(const SuggestionSnapshot&) const = default;
 };
 
+// A site the command bar searches ("Tab to search"): its engine's name and
+// the favicon of the page that offered it.
+struct SiteSnapshot {
+  std::string name;  // UTF-8; empty for none.
+  uint64_t icon = 0;
+
+  bool operator==(const SiteSnapshot&) const = default;
+};
+
 struct WindowSnapshot {
   std::vector<TabSnapshot> tabs;
   uint64_t active = 0;
@@ -75,6 +84,9 @@ struct WindowSnapshot {
   int inset = 0;
   int highlighted = -1;
   std::vector<SuggestionSnapshot> suggestions;
+  // The site being searched, and the one Tab would search.
+  SiteSnapshot site;
+  SiteSnapshot tab_hint;
 
   bool operator==(const WindowSnapshot&) const = default;
 };
@@ -101,6 +113,7 @@ enum class ActionType {
   kPin,
   kWidth,
   kSuggestion,
+  kSuggestionPoint,
   kOmniboxPanel,
 };
 

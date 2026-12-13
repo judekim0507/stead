@@ -1,3 +1,4 @@
+mod accent;
 mod browser;
 mod elastic;
 #[cfg(target_os = "macos")]

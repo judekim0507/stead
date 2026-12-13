@@ -18,6 +18,8 @@
 #include "url/gurl.h"
 
 class Profile;
+class TemplateURL;
+class TemplateURLService;
 struct AutocompleteMatch;
 
 namespace stead {
@@ -51,6 +53,31 @@ class SteadOmnibox : public AutocompleteController::Observer {
   int selected() const { return selected_; }
   // Moves the highlight by `delta`, clamped. Returns whether it moved.
   bool Move(int delta);
+  // The pointer is over suggestion `index`: it is highlighted, and what Enter
+  // opens, but the field keeps its text.
+  void Point(int index);
+  // The highlight came from the pointer since the field last changed.
+  bool pointed() const { return pointed_; }
+
+  // Site search, Chrome's keyword mode ("Tab to search"). The suggestion
+  // whose site Tab would search: the highlighted one, if it has a site, or
+  // else, while the first row is highlighted, one whose site's name starts
+  // with what is typed ("y", YouTube).
+  // Null while searching a site, or with none on offer.
+  const AutocompleteMatch* TabOffer() const;
+  // That site's engine.
+  const TemplateURL* TabTarget() const;
+  // The site being searched; null when searching the default engine.
+  const TemplateURL* Site() const;
+  // The page that offered the site, for its favicon.
+  const GURL& site_page() const { return site_page_; }
+  // Tab: searches TabTarget() with an empty field. Returns whether it did.
+  bool EnterSite();
+  // Backspace at the field's start: back to the default engine, keeping
+  // what is typed. Returns whether a site was being searched.
+  bool LeaveSite();
+  // Where Enter goes in an empty site search: the site's home page.
+  GURL SiteHome() const;
   // The field's text for the highlight: what was typed plus its inline
   // completion for the first suggestion, else the suggestion's own text.
   // `completion` is how much of the end is completion (to select it).
@@ -61,6 +88,8 @@ class SteadOmnibox : public AutocompleteController::Observer {
   const AutocompleteMatch* MatchAt(int index) const;
   // The search engine's name ("Google").
   std::u16string EngineName() const;
+  // The name of the engine `match` searches with.
+  std::u16string EngineNameFor(const AutocompleteMatch& match) const;
 
   // AutocompleteController::Observer:
   void OnResultChanged(AutocompleteController* controller,
@@ -68,6 +97,7 @@ class SteadOmnibox : public AutocompleteController::Observer {
 
  private:
   void Start(bool focus, bool prevent_inline);
+  TemplateURLService* service() const;
 
   raw_ptr<Profile> profile_;
   base::RepeatingClosure changed_;
@@ -78,6 +108,10 @@ class SteadOmnibox : public AutocompleteController::Observer {
   bool editing_ = false;
   bool prevent_inline_ = false;
   int selected_ = -1;
+  bool pointed_ = false;
+  // The searched site's keyword ("youtube.com"); empty for none.
+  std::u16string keyword_;
+  GURL site_page_;
 };
 
 }  // namespace stead

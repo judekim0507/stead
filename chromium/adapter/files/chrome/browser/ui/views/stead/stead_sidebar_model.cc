@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include "base/json/string_escape.h"
 #include "base/strings/string_number_conversions.h"
@@ -129,7 +130,22 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
       AppendU64("icon", row.icon, &out);
       out.push_back('}');
     }
-    out.append("]}");
+    out.push_back(']');
+    for (const auto& [key, site] :
+         {std::pair{"site", &snapshot.site},
+          std::pair{"tab_hint", &snapshot.tab_hint}}) {
+      if (site->name.empty()) {
+        continue;
+      }
+      out.push_back(',');
+      AppendKey(key, &out);
+      out.push_back('{');
+      AppendString("name", site->name, &out);
+      out.push_back(',');
+      AppendU64("icon", site->icon, &out);
+      out.push_back('}');
+    }
+    out.push_back('}');
   }
   out.push_back('}');
   return out;
@@ -149,6 +165,7 @@ std::optional<ActionType> ParseActionType(std::string_view action) {
       {"width", ActionType::kWidth},          {"page-info", ActionType::kPageInfo},
       {"collapse", ActionType::kCollapse},  {"select", ActionType::kSelect},
       {"suggestion", ActionType::kSuggestion},
+      {"suggestion-point", ActionType::kSuggestionPoint},
       {"omnibox-panel", ActionType::kOmniboxPanel},
   };
   for (const auto& entry : kActions) {

@@ -16,6 +16,7 @@
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/stead/stead_sidebar_model.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
@@ -131,6 +132,9 @@ class SteadSidebarHost : public TabStripModelObserver {
   // Opens the suggestion at `index` (switching to its tab if open), ending
   // the edit. Returns whether there was one.
   bool OpenSuggestion(int index);
+  // Opens `url` where the command bar opens things: a new tab for Arc's new
+  // tab, else this one; `switch_to_tab` first looks for a tab showing it.
+  bool Open(const GURL& url, ui::PageTransition transition, bool switch_to_tab);
   // The favicon id for a suggestion's page, fetching it the first time;
   // 0 until it has arrived.
   uint64_t SuggestionIcon(const GURL& url);

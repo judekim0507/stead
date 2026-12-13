@@ -61,6 +61,23 @@ pub struct Omnibox {
     #[serde(default)]
     pub inset: f32,
     pub suggestions: Vec<Suggestion>,
+    /// The site being searched, and the one Tab would search.
+    #[serde(default)]
+    pub site: Option<Site>,
+    #[serde(default)]
+    pub tab_hint: Option<Site>,
+}
+
+/// A site the command bar searches: its name, favicon and colour.
+#[derive(Deserialize, Clone)]
+pub struct Site {
+    pub name: String,
+    #[serde(default)]
+    pub icon: u64,
+    #[serde(skip)]
+    pub favicon: Option<Arc<gpui::RenderImage>>,
+    #[serde(skip)]
+    pub accent: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -124,6 +141,8 @@ struct Mount {
     pending: HashMap<u64, Option<Arc<gpui::RenderImage>>>,
     /// Suggestions' favicons, kept for the session: Chromium sends each once.
     suggestion_icons: HashMap<u64, Arc<gpui::RenderImage>>,
+    /// Their colours, read as they arrive.
+    accents: HashMap<u64, [f32; 3]>,
 }
 
 struct Shell {
@@ -202,6 +221,7 @@ impl Shell {
                 icons: HashMap::new(),
                 pending: HashMap::new(),
                 suggestion_icons: HashMap::new(),
+                accents: HashMap::new(),
             },
         );
         id
@@ -260,6 +280,12 @@ pub unsafe extern "C" fn stead_favicon_v1(id: u64, tab: u64, pixels: *const u8) 
             None
         } else {
             let bgra = unsafe { std::slice::from_raw_parts(pixels, 32 * 32 * 4) };
+            if tab >= SUGGESTION_ICONS {
+                match crate::accent::accent(bgra) {
+                    Some(accent) => mount.accents.insert(tab, accent),
+                    None => mount.accents.remove(&tab),
+                };
+            }
             let frame = image::RgbaImage::from_raw(32, 32, bgra.to_vec()).unwrap();
             Some(Arc::new(gpui::RenderImage::new([image::Frame::new(frame)])))
         };
@@ -297,6 +323,7 @@ pub unsafe extern "C" fn stead_sync_v1(id: u64, json: *const c_char) {
                             mount.suggestion_icons.insert(id, icon);
                         }
                         None => {
+                            mount.accents.remove(&id);
                             if let Some(icon) = mount.suggestion_icons.remove(&id) {
                                 let _ = window.drop_image(icon);
                             }
@@ -306,6 +333,10 @@ pub unsafe extern "C" fn stead_sync_v1(id: u64, json: *const c_char) {
                 if let Some(omnibox) = &mut snapshot.omnibox {
                     for row in &mut omnibox.suggestions {
                         row.favicon = mount.suggestion_icons.get(&row.icon).cloned();
+                    }
+                    for site in omnibox.site.iter_mut().chain(&mut omnibox.tab_hint) {
+                        site.favicon = mount.suggestion_icons.get(&site.icon).cloned();
+                        site.accent = site.favicon.as_ref().and(mount.accents.get(&site.icon).copied());
                     }
                 }
                 if !mount.pending.is_empty() || !mount.icons.is_empty() {

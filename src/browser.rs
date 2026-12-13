@@ -57,6 +57,11 @@ const BAR_PAD: f32 = 8.;
 const SUGGESTION_HEIGHT: f32 = 38.;
 /// Between rows, so neighbouring highlights never touch.
 const SUGGESTION_GAP: f32 = 2.;
+/// The site badge's height, and how long its stamp plays.
+const BADGE_HEIGHT: f32 = 26.;
+const STAMP_SECS: f32 = 0.9;
+/// The badge falls for this long before it lands.
+const STAMP_DROP: f32 = 0.11;
 /// Opening eases in; closing gets out of the way faster.
 const BAR_OPEN_OMEGA: f32 = 26.;
 const BAR_CLOSE_OMEGA: f32 = 40.;
@@ -141,6 +146,46 @@ fn black(alpha: f32) -> Hsla {
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
+/// A swell and a slow settle: 0 at `t` = 0, 1 at `peak` seconds, then easing
+/// back toward 0. An impact's shape.
+fn pulse(t: f32, peak: f32) -> f32 {
+    if t <= 0. {
+        0.
+    } else {
+        let u = t / peak;
+        u * (1. - u).exp()
+    }
+}
+/// RGB (0..1) as GPUI's hue, saturation and lightness.
+fn hsl([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.;
+    let d = max - min;
+    if d == 0. {
+        return (0., 0., l);
+    }
+    let s = d / (1. - (2. * l - 1.).abs());
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.)
+    } else if max == g {
+        (b - r) / d + 2.
+    } else {
+        (r - g) / d + 4.
+    } / 6.;
+    (h, s, l)
+}
+/// How wide `text` sets in the window's font.
+fn text_width(window: &Window, text: &str, size: f32, weight: FontWeight) -> f32 {
+    let mut font = window.text_style().font();
+    font.weight = weight;
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: white(1.),
+        ..Default::default()
+    };
+    f32::from(window.text_system().layout_line(text, px(size), &[run]).width)
+}
 /// `d` passed through a soft limit: 1:1 at first, never past `limit`.
 /// With `BLUE_TRACE` set, the time since launch (ms) to log trackpad input
 /// and space turns at; otherwise `None`.
@@ -179,6 +224,56 @@ impl Favicon {
             #[cfg(target_os = "macos")]
             Self::Live(image) => img(image.clone()),
         }
+    }
+}
+
+/// A site the command bar searches, as its badge shows it.
+#[derive(Clone)]
+struct SiteBadge {
+    name: SharedString,
+    icon: Option<Favicon>,
+    /// Its favicon's colour: hue, saturation, lightness. None for a grey one.
+    accent: Option<(f32, f32, f32)>,
+}
+
+impl SiteBadge {
+    #[cfg(target_os = "macos")]
+    fn live(site: crate::engine::Site) -> Self {
+        Self {
+            name: site.name.into(),
+            icon: site.favicon.map(Favicon::Live),
+            accent: site.accent.map(hsl),
+        }
+    }
+
+    /// Its colour at `alpha` and at least `light` lightness (readable on the
+    /// dark bar); a grey icon's is white.
+    fn tint(&self, light: f32, alpha: f32) -> Hsla {
+        match self.accent {
+            Some((h, s, l)) => hsla(h, s, l.max(light), alpha),
+            None => white(alpha),
+        }
+    }
+
+    /// The badge's width at full size: favicon, name, padding.
+    fn width(&self, window: &Window) -> f32 {
+        let icon = if self.icon.is_some() { 14. + 6. } else { 0. };
+        (8. + icon + text_width(window, &self.name, 13., FontWeight::SEMIBOLD) + 10.).ceil()
+    }
+
+    /// "Search YouTube" and its Tab key, on the field's right.
+    fn hint_text(&self) -> SharedString {
+        format!("Search {}", self.name).into()
+    }
+
+    fn hint_width(&self, window: &Window) -> f32 {
+        let icon = if self.icon.is_some() { 14. + 6. } else { 0. };
+        (icon
+            + text_width(window, &self.hint_text(), 13., FontWeight::NORMAL)
+            + 8.
+            + text_width(window, "tab", 11., FontWeight::MEDIUM)
+            + 12.)
+            .ceil()
     }
 }
 
@@ -496,6 +591,20 @@ pub struct Browser {
     bar_new_tab: bool,
     bar_inset: f32,
     bar_glass: Option<Rc<Glass>>,
+    /// The highlight: one pane gliding from row to row (its row, fractional
+    /// while it moves) and how much of it shows.
+    glide_y: Spring,
+    glide_alpha: Spring,
+    /// Site search: the site searched (kept while its badge leaves), whether
+    /// it still is, how much its badge shows and when the badge stamped down;
+    /// then the site Tab would search, likewise.
+    site: Option<SiteBadge>,
+    site_on: bool,
+    site_t: Spring,
+    site_stamp: Option<Instant>,
+    tab_hint: Option<SiteBadge>,
+    tab_hint_on: bool,
+    hint_t: Spring,
     /// Chromium keeps a single tab strip per window. Space lists are projections
     /// of that order; use native indices for moves across interleaved spaces.
     strip_order: Vec<Id>,
@@ -625,6 +734,25 @@ impl Browser {
             self.bar_text = omnibox.text.into();
             self.bar_new_tab = omnibox.new_tab;
             self.bar_inset = omnibox.inset.max(0.);
+            match omnibox.site.map(SiteBadge::live) {
+                Some(site) => {
+                    // Tabbed in: the badge stamps down.
+                    if !self.site_on {
+                        self.site_on = true;
+                        self.site_stamp = Some(Instant::now());
+                        self.site_t.snap(1.);
+                    }
+                    self.site = Some(site);
+                }
+                None => {
+                    self.site_on = false;
+                    self.site_stamp = None;
+                }
+            }
+            self.tab_hint_on = omnibox.tab_hint.is_some();
+            if let Some(hint) = omnibox.tab_hint.map(SiteBadge::live) {
+                self.tab_hint = Some(hint);
+            }
             // Opening from closed, the list starts at its size; it only
             // glides as results come and go.
             if !self.editing && self.panel_t.value < 0.01 {
@@ -635,6 +763,9 @@ impl Browser {
         } else if self.editing {
             self.editing = false;
             self.highlighted = None;
+            self.site_on = false;
+            self.site_stamp = None;
+            self.tab_hint_on = false;
             changed = true;
         }
         self.insecure = snapshot.insecure;
@@ -949,6 +1080,15 @@ impl Browser {
             bar_new_tab: false,
             bar_inset: 0.,
             bar_glass: None,
+            glide_y: Spring::new(0., 38.).with_rest(0.001),
+            glide_alpha: Spring::new(0., 30.),
+            site: None,
+            site_on: false,
+            site_t: Spring::new(0., 30.),
+            site_stamp: None,
+            tab_hint: None,
+            tab_hint_on: false,
+            hint_t: Spring::new(0., 30.),
             strip_order: Vec::new(),
             reveal_active: false,
             focus: cx.focus_handle(),
@@ -2158,7 +2298,31 @@ impl Render for Browser {
         if self.editing {
             self.panel_h.set(suggestions_height(self.suggestions.len()));
         }
+        // The highlight glides to its row; appearing, it is simply there.
+        match self.highlighted.filter(|&ix| ix < self.suggestions.len()) {
+            Some(ix) => {
+                if self.glide_alpha.value < 0.05 {
+                    self.glide_y.snap(ix as f32);
+                } else {
+                    self.glide_y.set(ix as f32);
+                }
+                self.glide_alpha.set(1.);
+            }
+            None => self.glide_alpha.set(0.),
+        }
+        self.site_t.set(if self.site_on { 1. } else { 0. });
+        self.hint_t.set(if self.tab_hint_on && self.editing { 1. } else { 0. });
+        if self
+            .site_stamp
+            .is_some_and(|at| at.elapsed().as_secs_f32() < STAMP_SECS)
+        {
+            animating = true;
+        }
         for spring in [
+            &mut self.glide_y,
+            &mut self.glide_alpha,
+            &mut self.site_t,
+            &mut self.hint_t,
             &mut self.grid_rows,
             &mut self.grid_columns,
             &mut self.new_tab_y,
@@ -2265,6 +2429,20 @@ impl Render for Browser {
         let bar_x = (self.bar_inset + (window_w - bar_w) / 2.).round();
         let bar_y = (surface_h * 0.2).clamp(56., 180.).round();
         let bar_h = BAR_FIELD + self.panel_h.value.max(0.);
+        // The field starts past the site badge and stops short of the Tab
+        // hint.
+        let badge_w = self
+            .site
+            .as_ref()
+            .filter(|_| self.site_on)
+            .map(|site| site.width(window));
+        let hint_w = self
+            .tab_hint
+            .as_ref()
+            .filter(|_| self.tab_hint_on)
+            .map(|hint| hint.hint_width(window));
+        let text_left = BAR_TEXT_LEFT + badge_w.map_or(0., |w| w + 8.);
+        let text_right = 18. + hint_w.map_or(0., |w| w + 12.);
         let sent = if self.editing || open > 0.001 {
             format!(
                 "{},{},{},{},{},{},{},{},{:.3}",
@@ -2272,9 +2450,9 @@ impl Render for Browser {
                 bar_y,
                 bar_w,
                 bar_h.round(),
-                bar_x + BAR_TEXT_LEFT,
+                bar_x + text_left,
                 bar_y + ((BAR_FIELD - BAR_TEXT_HEIGHT) / 2.).round(),
-                bar_w - BAR_TEXT_LEFT - 18.,
+                (bar_w - text_left - text_right).max(40.),
                 BAR_TEXT_HEIGHT,
                 if self.editing { open } else { 0. },
             )
@@ -2293,6 +2471,7 @@ impl Render for Browser {
             self.command_bar(
                 Bounds::new(point(px(bar_x), px(bar_y)), gpui::size(px(bar_w), px(bar_h))),
                 open,
+                window,
                 cx,
             )
         });
@@ -2682,8 +2861,27 @@ impl Browser {
     /// beat behind, so the glass leads and the text follows; closing, it all
     /// goes quicker. Chromium's text field sits over the top row while
     /// editing; fading out, the shell draws the text in its place.
-    fn command_bar(&self, bar: Bounds<Pixels>, open: f32, cx: &mut Context<Self>) -> AnyElement {
-        let scale = lerp(0.96, 1., open);
+    fn command_bar(
+        &self,
+        bar: Bounds<Pixels>,
+        open: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Tabbing into a site, its badge falls and lands with a small squash;
+        // the bar gives a little under it, and a glow in the site's colour
+        // flares and rings out from it, then settles to a faint tint.
+        let stamp = self
+            .site_stamp
+            .filter(|_| self.site_on)
+            .map(|at| at.elapsed().as_secs_f32());
+        let landed = stamp.map_or(f32::INFINITY, |s| s - STAMP_DROP);
+        let impact = if landed.is_finite() { pulse(landed, 0.08) } else { 0. };
+        let thump = if landed.is_finite() { 1. - 0.008 * pulse(landed, 0.05) } else { 1. };
+        let site_t = self.site_t.value.clamp(0., 1.);
+        let site = self.site.as_ref().filter(|_| site_t > 0.001);
+
+        let scale = lerp(0.96, 1., open) * thump;
         let (x, y) = (f32::from(bar.origin.x), f32::from(bar.origin.y));
         let (w, h) = (f32::from(bar.size.width), f32::from(bar.size.height));
         // Scaled about the text row's middle, where the eye already is.
@@ -2701,6 +2899,141 @@ impl Browser {
         let content = ((open - 0.2) / 0.8).clamp(0., 1.);
         let editing = self.editing;
         let has_rows = !self.suggestions.is_empty();
+
+        // The pane's edge and glow take the site's colour while it is searched.
+        let coloured = site.is_some_and(|site| site.accent.is_some());
+        let border = match site {
+            Some(site) if coloured => site.tint(0.6, (0.1 + 0.22 * site_t + 0.5 * impact).min(0.9)),
+            _ => white(0.1 + 0.15 * impact),
+        };
+        let mut shadows = vec![
+            BoxShadow::new(px(0.), px(24.), black(0.34)).blur_radius(px(64.)),
+            BoxShadow::new(px(0.), px(4.), black(0.16)).blur_radius(px(12.)),
+        ];
+        if let Some(site) = site {
+            let strength = if coloured { 1. } else { 0.4 };
+            shadows.push(
+                BoxShadow::new(
+                    px(0.),
+                    px(0.),
+                    site.tint(0.5, (0.08 * site_t + 0.4 * impact) * strength),
+                )
+                .blur_radius(px(40. + 30. * impact)),
+            );
+        }
+
+        // The badge sits where the text began; the text moves past it.
+        let badge_w = site.map_or(0., |site| site.width(window));
+        let badge_left = BAR_TEXT_LEFT - 2.;
+        let badge_mid = (badge_left + badge_w / 2., BAR_FIELD / 2.);
+        let badge = site.map(|site| {
+            let (size, alpha) = match stamp {
+                Some(s) if s < STAMP_DROP => {
+                    // Falling: it accelerates toward the bar.
+                    let p = s / STAMP_DROP;
+                    (1.45 - 0.45 * p * p, (s / 0.07).min(1.))
+                }
+                Some(_) => (1. - 0.07 * pulse(landed, 0.045), 1.),
+                None => (lerp(0.9, 1., site_t), site_t),
+            };
+            let (bw, bh) = (badge_w * size, BADGE_HEIGHT * size);
+            div()
+                .absolute()
+                .left(px(badge_mid.0 - bw / 2.))
+                .top(px(badge_mid.1 - bh / 2.))
+                .w(px(bw))
+                .h(px(bh))
+                .rounded(px(8. * size))
+                .opacity(alpha)
+                .bg(if coloured { site.tint(0.45, 0.22) } else { white(0.1) })
+                .border_1()
+                .border_color(if coloured { site.tint(0.6, 0.38) } else { white(0.14) })
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), site.tint(0.55, 0.65 * impact))
+                        .blur_radius(px(18.)),
+                ])
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6. * size))
+                .whitespace_nowrap()
+                .text_size(px(13. * size))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if coloured { site.tint(0.7, 1.) } else { white(0.92) })
+                .when_some(site.icon.clone(), |badge, icon| {
+                    badge.child(
+                        icon.image()
+                            .size(px(14. * size))
+                            .flex_none()
+                            .rounded(px(3. * size)),
+                    )
+                })
+                .child(site.name.clone())
+        });
+        // A ring that runs out from where it landed, fading as it goes.
+        let ripple = site.filter(|_| (0. ..0.6).contains(&landed)).map(|site| {
+            let p = landed / 0.6;
+            let grow = 34. * (1. - (1. - p).powi(3));
+            div()
+                .absolute()
+                .left(px(badge_left - grow))
+                .top(px(badge_mid.1 - BADGE_HEIGHT / 2. - grow))
+                .w(px(badge_w + 2. * grow))
+                .h(px(BADGE_HEIGHT + 2. * grow))
+                .rounded(px(8. + grow))
+                .border_1()
+                .border_color(site.tint(0.6, 0.5 * (1. - p).powf(1.5)))
+        });
+        // "Search YouTube [tab]" on the right while Tab would search a site.
+        let hint_t = self.hint_t.value.clamp(0., 1.);
+        let hint = self.tab_hint.as_ref().filter(|_| hint_t > 0.001).map(|hint| {
+            div()
+                .absolute()
+                .right(px(16. - 4. * (1. - hint_t)))
+                .top_0()
+                .h(px(BAR_FIELD))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .opacity(hint_t)
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .text_color(white(0.45))
+                        .when_some(hint.icon.clone(), |row, icon| {
+                            row.child(icon.image().size(px(14.)).flex_none().rounded(px(3.)))
+                        })
+                        .child(hint.hint_text()),
+                )
+                .child(
+                    div()
+                        .h(px(20.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(5.))
+                        .bg(white(0.1))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(white(0.7))
+                        .child("tab"),
+                )
+        });
+        // One pane under the rows: it glides to the highlighted one.
+        let glide = self.glide_alpha.value.clamp(0., 1.);
+        let glider = div()
+            .absolute()
+            .left(px(BAR_PAD))
+            .right(px(BAR_PAD))
+            .top(px(BAR_PAD + self.glide_y.value * (SUGGESTION_HEIGHT + SUGGESTION_GAP)))
+            .h(px(SUGGESTION_HEIGHT))
+            // Concentric with the bar's corners.
+            .rounded(px(BAR_RADIUS - BAR_PAD))
+            .bg(white(0.12 * glide));
 
         div()
             .absolute()
@@ -2737,11 +3070,8 @@ impl Browser {
                         hsla(0., 0., 0.12, 0.97)
                     })
                     .border_1()
-                    .border_color(white(0.1))
-                    .shadow(vec![
-                        BoxShadow::new(px(0.), px(24.), black(0.34)).blur_radius(px(64.)),
-                        BoxShadow::new(px(0.), px(4.), black(0.16)).blur_radius(px(12.)),
-                    ]),
+                    .border_color(border)
+                    .shadow(shadows),
             )
             .child(
                 div()
@@ -2757,6 +3087,7 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(ripple)
                     .child(
                         div()
                             .flex_none()
@@ -2769,12 +3100,14 @@ impl Browser {
                                     .top(px((BAR_FIELD - 18.) / 2.))
                                     .child(icon("search", 18.).text_color(white(0.5))),
                             )
+                            .children(badge)
+                            .children(hint)
                             // Fading out, the text Chromium's field showed.
                             .when(!editing, |row| {
                                 row.child(
                                     div()
                                         .absolute()
-                                        .left(px(BAR_TEXT_LEFT + 2.))
+                                        .left(px(BAR_TEXT_LEFT + 2. + site_t * (badge_w + 8.)))
                                         .right(px(18.))
                                         .top(px(((BAR_FIELD - BAR_TEXT_HEIGHT) / 2.).round()))
                                         .h(px(BAR_TEXT_HEIGHT))
@@ -2792,10 +3125,12 @@ impl Browser {
                         bar.child(div().flex_none().h(px(1.)).bg(white(0.08)))
                             .child(
                                 div()
+                                    .relative()
                                     .flex()
                                     .flex_col()
                                     .gap(px(SUGGESTION_GAP))
                                     .p(px(BAR_PAD))
+                                    .child(glider)
                                     .children(self.suggestions.iter().enumerate().map(
                                         |(ix, row)| self.suggestion(ix, row, cx),
                                     )),
@@ -2832,10 +3167,16 @@ impl Browser {
             .items_center()
             .gap(px(12.))
             .px(px(12.))
-            // Concentric with the bar's corners.
-            .rounded(px(BAR_RADIUS - BAR_PAD))
-            .when(highlighted, |row| row.bg(white(0.12)))
-            .when(!highlighted, |row| row.hover_style(|s| s.bg(white(0.06))))
+            // The pointer moves the highlight (the glider), as the arrow keys
+            // do, without changing what is typed. Only a real move counts:
+            // rows changing under a resting pointer don't take it.
+            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                if this.editing && this.highlighted != Some(ix) {
+                    this.highlighted = Some(ix);
+                    this.command("suggestion-point", 0, &ix.to_string());
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {

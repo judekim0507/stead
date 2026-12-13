@@ -1,0 +1,15 @@
+--- a/components/search_engines/template_url.cc
++++ b/components/search_engines/template_url.cc
+@@ -2576,8 +2576,11 @@
+ }
+ 
+ bool TemplateURL::CanBeUsedForKeywordMatching() const {
++  // Stead: site searches Chrome found on its own (kUnspecified) work with
++  // Tab, as they did before Chrome made them opt-in. Turning one off in
++  // settings (kFalse) still keeps it out.
+   return type() == OMNIBOX_API_EXTENSION || prepopulate_id() != 0 ||
+-         is_active() == TemplateURLData::ActiveStatus::kTrue;
++         is_active() != TemplateURLData::ActiveStatus::kFalse;
+ }
+ 
+ const std::optional<TemplateURLData>& TemplateURL::GetLocalData() const {

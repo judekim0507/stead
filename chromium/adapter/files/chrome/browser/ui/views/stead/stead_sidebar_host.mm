@@ -48,6 +48,7 @@
 #include "chrome/browser/ui/views/stead/stead_omnibox.h"
 #include "chrome/browser/ui/views/stead/stead_shell_library.h"
 #include "components/favicon/core/favicon_service.h"
+#include "components/search_engines/template_url.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/autocomplete_result.h"
@@ -85,6 +86,10 @@
 @property(nonatomic, copy) BOOL (^moveSelection)(NSInteger);
 // Enter: opens the highlight; whether there was one.
 @property(nonatomic, copy) BOOL (^submitSelection)(void);
+// Tab: searches the site on offer; Backspace at the start stops. Each
+// returns whether it did.
+@property(nonatomic, copy) BOOL (^enterSite)(void);
+@property(nonatomic, copy) BOOL (^leaveSite)(void);
 @property(nonatomic, copy) void (^editingEnded)(void);
 @property(nonatomic, copy) void (^restorePageFocus)(void);
 @property(nonatomic, strong) NSView* editor;
@@ -99,6 +104,8 @@
 @property(nonatomic) CGFloat barAlpha;
 - (void)editAddress:(NSString*)text;
 - (void)setFieldText:(NSString*)text completion:(NSUInteger)completion;
+// The field's text while empty.
+- (void)setPlaceholder:(NSString*)text;
 - (void)endEditing;
 // Whether a click at `event`'s location is outside the field and its
 // suggestions.
@@ -123,6 +130,8 @@
 @synthesize textChanged = _textChanged;
 @synthesize moveSelection = _moveSelection;
 @synthesize submitSelection = _submitSelection;
+@synthesize enterSite = _enterSite;
+@synthesize leaveSite = _leaveSite;
 @synthesize editingEnded = _editingEnded;
 @synthesize restorePageFocus = _restorePageFocus;
 @synthesize sidebarWidth = _sidebarWidth;
@@ -180,17 +189,11 @@
     field.font = [NSFont systemFontOfSize:18 weight:NSFontWeightRegular];
     field.textColor = [NSColor colorWithWhite:1 alpha:0.95];
     field.accessibilityLabel = @"Address and search";
-    field.placeholderAttributedString = [[NSAttributedString alloc]
-        initWithString:@"Search or enter URL"
-            attributes:@{
-              NSFontAttributeName : field.font,
-              NSForegroundColorAttributeName : [NSColor colorWithWhite:1
-                                                                 alpha:0.36],
-            }];
     field.delegate = self;
     [editor addSubview:field];
     [self addSubview:editor positioned:NSWindowAbove relativeTo:nil];
     self.editor = editor;
+    [self setPlaceholder:@"Search or enter URL"];
     _away = NO;
     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
     [center addObserver:self
@@ -241,6 +244,20 @@
 - (void)setBarAlpha:(CGFloat)alpha {
   _barAlpha = alpha;
   self.editor.alphaValue = alpha;
+}
+
+- (void)setPlaceholder:(NSString*)text {
+  NSTextField* field = self.field;
+  if (!field || [field.placeholderAttributedString.string isEqualToString:text]) {
+    return;
+  }
+  field.placeholderAttributedString = [[NSAttributedString alloc]
+      initWithString:text
+          attributes:@{
+            NSFontAttributeName : field.font,
+            NSForegroundColorAttributeName : [NSColor colorWithWhite:1
+                                                               alpha:0.36],
+          }];
 }
 
 // Replaces the text without it counting as typing, selecting the last
@@ -383,6 +400,18 @@
     if (self.moveSelection) {
       self.moveSelection(command == @selector(moveUp:) ? -1 : 1);
     }
+    return YES;
+  }
+  // Tab never leaves the field: it searches the site on offer, if any.
+  if (command == @selector(insertTab:) || command == @selector(insertBacktab:)) {
+    if (command == @selector(insertTab:) && self.enterSite) {
+      self.enterSite();
+    }
+    return YES;
+  }
+  if (command == @selector(deleteBackward:) &&
+      NSEqualRanges(textView.selectedRange, NSMakeRange(0, 0)) &&
+      self.leaveSite && self.leaveSite()) {
     return YES;
   }
   if (command != @selector(insertNewline:)) {
@@ -839,8 +868,23 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
     if (!weak || !weak->omnibox_) {
       return NO;
     }
+    // An empty site search goes to the site.
+    if (weak->omnibox_->Site() && weak->omnibox_->typed().empty()) {
+      const GURL home = weak->omnibox_->SiteHome();
+      if (!home.is_valid()) {
+        return NO;
+      }
+      weak->Open(home, ui::PAGE_TRANSITION_KEYWORD, /*switch_to_tab=*/false);
+      return YES;
+    }
     const int selected = weak->omnibox_->selected();
     return weak->OpenSuggestion(selected >= 0 ? selected : 0);
+  };
+  objc_->container.enterSite = ^BOOL {
+    return weak && weak->omnibox_ && weak->omnibox_->EnterSite();
+  };
+  objc_->container.leaveSite = ^BOOL {
+    return weak && weak->omnibox_ && weak->omnibox_->LeaveSite();
   };
   objc_->container.editingEnded = ^{
     if (weak) {
@@ -1207,10 +1251,17 @@ void SteadSidebarHost::OpenCommandBar(bool new_tab, const std::u16string& text) 
 void SteadSidebarHost::OnOmniboxChanged() {
   SteadSidebarContainerView* container = objc_ ? objc_->container : nil;
   if (omnibox_ && omnibox_->editing() && container.field) {
-    size_t completion = 0;
-    const std::u16string text = omnibox_->FieldText(&completion);
-    [container setFieldText:base::SysUTF16ToNSString(text)
-                 completion:completion];
+    // The pointer highlights without changing what is typed.
+    if (!omnibox_->pointed()) {
+      size_t completion = 0;
+      const std::u16string text = omnibox_->FieldText(&completion);
+      [container setFieldText:base::SysUTF16ToNSString(text)
+                   completion:completion];
+    }
+    const TemplateURL* site = omnibox_->Site();
+    [container setPlaceholder:site ? base::SysUTF16ToNSString(
+                                         u"Search " + site->short_name())
+                                   : @"Search or enter URL"];
   }
   ScheduleSync();
 }
@@ -1236,11 +1287,17 @@ bool SteadSidebarHost::OpenSuggestion(int index) {
   const bool open_tab =
       match->has_tab_match.value_or(false) ||
       match->type == omnibox::AutocompleteMatchType::kOpenTab;
+  return Open(url, transition, open_tab);
+}
+
+bool SteadSidebarHost::Open(const GURL& url,
+                            ui::PageTransition transition,
+                            bool switch_to_tab) {
   const bool new_tab = new_tab_bar_;
   [objc_->container endEditing];
 
   TabStripModel* const model = browser_->GetTabStripModel();
-  if (open_tab) {
+  if (switch_to_tab) {
     for (int i = 0; i < model->count(); ++i) {
       content::WebContents* const contents = model->GetWebContentsAt(i);
       if (contents && (contents->GetLastCommittedURL() == url ||
@@ -1582,7 +1639,6 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     snapshot.text = base::SysNSStringToUTF8(
         editor ? editor.string : objc_->container.field.stringValue ?: @"");
     snapshot.highlighted = omnibox_->selected();
-    const std::string engine = base::UTF16ToUTF8(omnibox_->EngineName());
     // Addresses without the scheme and "www.", as the field shows them.
     const auto tidy = [](std::u16string text) {
       for (std::u16string_view prefix : {u"https://", u"http://", u"www."}) {
@@ -1596,7 +1652,18 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
       return base::UTF16ToUTF8(text);
     };
     const AutocompleteResult& result = omnibox_->result();
-    for (size_t i = 0; i < std::min<size_t>(result.size(), 8); ++i) {
+    if (const TemplateURL* site = omnibox_->Site()) {
+      snapshot.site.name = base::UTF16ToUTF8(site->short_name());
+      snapshot.site.icon = SuggestionIcon(omnibox_->site_page());
+    } else if (const TemplateURL* target = omnibox_->TabTarget()) {
+      snapshot.tab_hint.name = base::UTF16ToUTF8(target->short_name());
+      snapshot.tab_hint.icon =
+          SuggestionIcon(omnibox_->TabOffer()->destination_url);
+    }
+    // An empty site search has nothing to suggest: Enter opens the site.
+    const size_t rows =
+        omnibox_->Site() && omnibox_->typed().empty() ? 0 : result.size();
+    for (size_t i = 0; i < std::min<size_t>(rows, 8); ++i) {
       const AutocompleteMatch& match = result.match_at(i);
       SuggestionSnapshot row;
       if (AutocompleteMatch::IsSearchType(match.type)) {
@@ -1604,6 +1671,8 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
                        ? "history"
                        : "search";
         row.title = base::UTF16ToUTF8(match.contents);
+        const std::string engine =
+            base::UTF16ToUTF8(omnibox_->EngineNameFor(match));
         row.hint = engine.empty() ? "Search" : "Search " + engine;
       } else {
         const bool open_tab =
@@ -1676,6 +1745,7 @@ void SteadSidebarHost::HandleAction(std::string action,
 
   if (*type != ActionType::kOmnibox && *type != ActionType::kWidth &&
       *type != ActionType::kSuggestion &&
+      *type != ActionType::kSuggestionPoint &&
       *type != ActionType::kOmniboxPanel) {
     [objc_->container endEditing];
   }
@@ -1826,6 +1896,13 @@ void SteadSidebarHost::HandleAction(std::string action,
     case ActionType::kSuggestion: {
       if (const std::optional<int> index = ParseIndex(value)) {
         OpenSuggestion(*index);
+      }
+      return;
+    }
+    case ActionType::kSuggestionPoint: {
+      const std::optional<int> index = ParseIndex(value);
+      if (index && omnibox_) {
+        omnibox_->Point(*index);
       }
       return;
     }

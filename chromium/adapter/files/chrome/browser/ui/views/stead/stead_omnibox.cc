@@ -10,6 +10,7 @@
 
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
+#include "base/strings/string_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
@@ -58,6 +59,8 @@ void SteadOmnibox::Begin(const GURL& page_url,
   page_title_ = page_title;
   typed_ = text;
   selected_ = -1;
+  keyword_.clear();
+  site_page_ = GURL();
   Start(/*focus=*/true, /*prevent_inline=*/true);
 }
 
@@ -74,15 +77,22 @@ void SteadOmnibox::End() {
     return;
   }
   editing_ = false;
+  keyword_.clear();
+  site_page_ = GURL();
   controller_->Stop(AutocompleteStopReason::kInteraction);
   changed_.Run();
 }
 
 void SteadOmnibox::Start(bool focus, bool prevent_inline) {
   prevent_inline_ = prevent_inline;
+  pointed_ = false;
   const bool blank = IsBlankPage(page_url_);
+  // Searching a site, autocomplete takes "<keyword> <query>", as from
+  // Chrome's omnibox in keyword mode.
+  const std::u16string text =
+      keyword_.empty() ? typed_ : keyword_ + u" " + typed_;
   AutocompleteInput input(
-      typed_, typed_.size(),
+      text, text.size(),
       blank ? metrics::OmniboxEventProto::INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS
             : metrics::OmniboxEventProto::OTHER,
       ChromeAutocompleteSchemeClassifier(profile_));
@@ -90,7 +100,9 @@ void SteadOmnibox::Start(bool focus, bool prevent_inline) {
     input.set_current_url(page_url_);
   }
   input.set_current_title(page_title_);
-  input.set_prevent_inline_autocomplete(prevent_inline);
+  input.set_prevent_inline_autocomplete(prevent_inline || !keyword_.empty());
+  input.set_in_keyword_mode(!keyword_.empty());
+  input.set_allow_exact_keyword_match(!keyword_.empty());
   input.set_focus_type(focus ? metrics::OmniboxFocusType::INTERACTION_FOCUS
                              : metrics::OmniboxFocusType::INTERACTION_DEFAULT);
   controller_->Start(input);
@@ -106,7 +118,8 @@ void SteadOmnibox::OnResultChanged(AutocompleteController* controller,
   const AutocompleteResult& matches = controller_->result();
   // Typing highlights the first suggestion (what Enter opens), as in
   // Chrome; on focus nothing is highlighted until an arrow key.
-  const bool typed = !typed_.empty() && controller_->input().focus_type() !=
+  const bool typed = (!typed_.empty() || !keyword_.empty()) &&
+                     controller_->input().focus_type() !=
                                             metrics::OmniboxFocusType::
                                                 INTERACTION_FOCUS;
   if (matches.empty()) {
@@ -129,8 +142,100 @@ bool SteadOmnibox::Move(int delta) {
     return false;
   }
   selected_ = next;
+  pointed_ = false;
   changed_.Run();
   return true;
+}
+
+void SteadOmnibox::Point(int index) {
+  if (!editing_ || !MatchAt(index) || (index == selected_ && pointed_)) {
+    return;
+  }
+  selected_ = index;
+  pointed_ = true;
+  changed_.Run();
+}
+
+TemplateURLService* SteadOmnibox::service() const {
+  return TemplateURLServiceFactory::GetForProfile(profile_);
+}
+
+const AutocompleteMatch* SteadOmnibox::TabOffer() const {
+  if (!editing_ || !keyword_.empty() || !service()) {
+    return nullptr;
+  }
+  const AutocompleteMatch* selected = MatchAt(std::max(selected_, 0));
+  if (selected && !selected->associated_keyword.empty()) {
+    return selected;
+  }
+  // Arrowed or pointed to another row, only that row's own site counts.
+  if (selected_ > 0) {
+    return nullptr;
+  }
+  const std::u16string_view typed =
+      base::TrimWhitespace(typed_, base::TRIM_ALL);
+  if (typed.empty()) {
+    return nullptr;
+  }
+  for (const AutocompleteMatch& match : result()) {
+    const TemplateURL* site =
+        match.associated_keyword.empty()
+            ? nullptr
+            : service()->GetTemplateURLForKeyword(match.associated_keyword);
+    if (site &&
+        (base::StartsWith(site->keyword(), typed,
+                          base::CompareCase::INSENSITIVE_ASCII) ||
+         base::StartsWith(site->short_name(), typed,
+                          base::CompareCase::INSENSITIVE_ASCII))) {
+      return &match;
+    }
+  }
+  return nullptr;
+}
+
+const TemplateURL* SteadOmnibox::TabTarget() const {
+  const AutocompleteMatch* offer = TabOffer();
+  return offer ? service()->GetTemplateURLForKeyword(offer->associated_keyword)
+               : nullptr;
+}
+
+const TemplateURL* SteadOmnibox::Site() const {
+  return keyword_.empty() || !service()
+             ? nullptr
+             : service()->GetTemplateURLForKeyword(keyword_);
+}
+
+bool SteadOmnibox::EnterSite() {
+  const TemplateURL* site = TabTarget();
+  if (!site) {
+    return false;
+  }
+  site_page_ = TabOffer()->destination_url;
+  keyword_ = site->keyword();
+  typed_.clear();
+  selected_ = -1;
+  Start(/*focus=*/false, /*prevent_inline=*/true);
+  return true;
+}
+
+bool SteadOmnibox::LeaveSite() {
+  if (!editing_ || keyword_.empty()) {
+    return false;
+  }
+  keyword_.clear();
+  site_page_ = GURL();
+  selected_ = -1;
+  Start(/*focus=*/false, /*prevent_inline=*/true);
+  return true;
+}
+
+GURL SteadOmnibox::SiteHome() const {
+  const TemplateURL* site = Site();
+  if (!site) {
+    return GURL();
+  }
+  const GURL url(site->url());
+  return url.is_valid() ? url.GetWithEmptyPath() : GURL();
 }
 
 std::u16string SteadOmnibox::FieldText(size_t* completion) const {
@@ -138,6 +243,16 @@ std::u16string SteadOmnibox::FieldText(size_t* completion) const {
   const AutocompleteMatch* match = MatchAt(selected_);
   if (!match) {
     return typed_;
+  }
+  // A site's suggestions carry its keyword; the badge shows it instead.
+  if (!keyword_.empty()) {
+    if (selected_ == 0) {
+      return typed_;
+    }
+    const std::u16string prefix = keyword_ + u" ";
+    return match->fill_into_edit.starts_with(prefix)
+               ? match->fill_into_edit.substr(prefix.size())
+               : match->fill_into_edit;
   }
   if (selected_ == 0 && match->allowed_to_be_default_match) {
     if (!prevent_inline_ && !match->inline_autocompletion.empty()) {
@@ -157,11 +272,16 @@ const AutocompleteMatch* SteadOmnibox::MatchAt(int index) const {
 }
 
 std::u16string SteadOmnibox::EngineName() const {
-  const TemplateURLService* service =
-      TemplateURLServiceFactory::GetForProfile(profile_);
   const TemplateURL* engine =
-      service ? service->GetDefaultSearchProvider() : nullptr;
+      service() ? service()->GetDefaultSearchProvider() : nullptr;
   return engine ? engine->short_name() : std::u16string();
+}
+
+std::u16string SteadOmnibox::EngineNameFor(
+    const AutocompleteMatch& match) const {
+  const TemplateURL* engine =
+      service() ? match.GetTemplateURL(service()) : nullptr;
+  return engine ? engine->short_name() : EngineName();
 }
 
 }  // namespace stead
