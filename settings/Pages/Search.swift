@@ -30,6 +30,10 @@ struct SearchPage: View {
                     title: "Suggest as you type",
                     detail: "Your search engine sees what you type in the command bar.",
                     path: \.suggest, key: "suggest")
+                FlagRow(
+                    title: "Let sites add search engines",
+                    detail: "Sites you search can add themselves to Site Search.",
+                    flag: "disable-search-engine-collection", inverted: true)
             }
             Section {
                 ForEach(store.state.engines) { engine in

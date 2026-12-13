@@ -200,6 +200,10 @@ struct Snapshot: Codable {
     var hardwareAcceleration = true
     var backgroundApps = false
     var relaunchNeeded = false
+    /// ungoogled-chromium's flags shown as settings, by internal name: 0 or 1
+    /// for a switch, the option's index for a choice.
+    var flags: [String: Int] = [:]
+    var flagsRelaunch = false
     var memorySaver = false
     var memorySaverLevel = 1
     var keepActive: [String] = []
@@ -503,6 +507,27 @@ final class Store: ObservableObject {
     }
 
     /// A two-way binding onto one snapshot value.
+    /// A flag's switch; `inverted` for settings that say the opposite.
+    func flag(_ name: String, inverted: Bool = false) -> Binding<Bool> {
+        Binding(
+            get: { (self.state.flags[name] ?? 0 != 0) != inverted },
+            set: { on in
+                let value = on != inverted ? 1 : 0
+                self.state.flags[name] = value
+                self.set("flag:\(name)", value)
+            })
+    }
+
+    /// A flag's chosen option, by index.
+    func flagChoice(_ name: String) -> Binding<Int> {
+        Binding(
+            get: { self.state.flags[name] ?? 0 },
+            set: { value in
+                self.state.flags[name] = value
+                self.set("flag:\(name)", value)
+            })
+    }
+
     func binding<T>(_ path: WritableKeyPath<Snapshot, T>, _ key: String) -> Binding<T> {
         Binding(
             get: { self.state[keyPath: path] },

@@ -24,6 +24,16 @@ struct PrivacyPage: View {
                         detail: "Blocking them stops sites following you across other sites.")
                 }
                 ToggleRow(title: "Ask sites not to track you", path: \.dnt, key: "dnt")
+                Picker(selection: referrers) {
+                    Text("Always").tag(0)
+                    Text("Only to the same site").tag(1)
+                    Text("Only its address, to the same site").tag(2)
+                    Text("Never").tag(3)
+                } label: {
+                    Labelled(
+                        title: "Tell sites the page you came from",
+                        detail: "A link’s site learns the page that led you there.")
+                }
                 ToggleRow(
                     title: "Clear cookies when you quit",
                     detail: "Sites forget you each time Stead closes, so you sign in again.",
@@ -32,6 +42,32 @@ struct PrivacyPage: View {
                     title: "Preload pages",
                     detail: "Faster loading, but sites you might visit learn of it before you do.",
                     path: \.preload, key: "preload")
+            }
+            Section(header: Header("Fingerprinting")) {
+                FlagRow(
+                    title: "Vary canvas images",
+                    detail: "Sites that read what a page draws get slightly changed pixels each visit, so they can’t recognize you by them.",
+                    flag: "fingerprinting-canvas-image-data-noise")
+                FlagRow(
+                    title: "Vary text measurements",
+                    detail: "Text measures slightly differently each visit.",
+                    flag: "fingerprinting-canvas-measuretext-noise")
+                FlagRow(
+                    title: "Vary element sizes",
+                    detail: "Page elements measure slightly differently each visit.",
+                    flag: "fingerprinting-client-rects-noise")
+                FlagRow(
+                    title: "Hide your graphics card",
+                    detail: "Sites see a generic one instead of your Mac’s.",
+                    flag: "spoof-webgl-info")
+                FlagRow(
+                    title: "Share less about your Mac",
+                    detail: "Sites get fewer system details and see two processor cores.",
+                    flag: "reduced-system-info")
+                FlagRow(
+                    title: "Send client hints",
+                    detail: "Details about Stead and your Mac that sites can ask for.",
+                    flag: "remove-client-hints", inverted: true)
             }
             Section(header: Header("Security")) {
                 ToggleRow(
@@ -44,6 +80,14 @@ struct PrivacyPage: View {
                     detail: "Stead trusts the certificates in your Mac’s keychain.",
                     button: "Open Keychain Access…"
                 ) { openSystem("com.apple.keychainaccess") }
+                FlagRow(
+                    title: "Require public certificate logs",
+                    detail: "Stead refuses certificates that weren’t logged publicly, as most browsers do.",
+                    flag: "enforce-certificate-transparency")
+                FlagRow(
+                    title: "Spell out international addresses",
+                    detail: "Shows addresses like xn--pple-43d.com as they are, so a lookalike can’t pass for a real site.",
+                    flag: "force-punycode-hostnames")
                 ActionRow(
                     title: "Security keys",
                     detail: "USB keys you sign in with: their PIN, sign-ins and fingerprints.",
@@ -56,6 +100,13 @@ struct PrivacyPage: View {
                     detail: "History, cookies, cached files and more.",
                     button: "Clear…"
                 ) { clearing = true }
+                FlagRow(
+                    title: "Clear all browsing data when you quit",
+                    detail: "History, cookies, cached files and more go each time Stead closes.",
+                    flag: "clear-data-on-exit")
+                FlagRow(
+                    title: "Keep history older than three months",
+                    flag: "keep-old-history")
                 ActionRow(title: "History", button: "Show…") { store.open("chrome://history") }
             }
         }
@@ -67,6 +118,23 @@ struct PrivacyPage: View {
         }
         .onAppear(perform: presentAsked)
         .onChange(of: store.sheet) { _, _ in presentAsked() }
+    }
+
+    /// Referrers, strictest flag first: none, minimal, cross-origin removed.
+    private var referrers: Binding<Int> {
+        Binding(
+            get: {
+                let flags = store.state.flags
+                if flags["remove-referrers"] ?? 0 != 0 { return 3 }
+                if flags["minimal-referrers"] ?? 0 != 0 { return 2 }
+                if flags["remove-cross-origin-referrers"] ?? 0 != 0 { return 1 }
+                return 0
+            },
+            set: { level in
+                store.flag("remove-referrers").wrappedValue = level == 3
+                store.flag("minimal-referrers").wrappedValue = level == 2
+                store.flag("remove-cross-origin-referrers").wrappedValue = level == 1
+            })
     }
 
     private func presentAsked() {

@@ -183,6 +183,14 @@ struct SitesPage: View {
                     title: "Remove permissions from unused sites",
                     detail: "Sites you haven’t visited in a while lose what you allowed them.",
                     path: \.revokeUnused, key: "revoke_unused")
+                FlagRow(
+                    title: "Open pop-ups as tabs",
+                    detail: "Windows that sites open come up as tabs instead.",
+                    flag: "popups-to-tabs")
+                FlagRow(
+                    title: "Let sites ask before you leave",
+                    detail: "A site can check you meant to leave it, like with an unsaved form.",
+                    flag: "disable-beforeunload", inverted: true)
             }
             ForEach(SiteKind.groups, id: \.0) { group in
                 let kinds = group.1.filter { store.state.site($0.id) != nil }

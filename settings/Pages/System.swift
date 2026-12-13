@@ -60,13 +60,6 @@ struct SystemPage: View {
                     title: "Use graphics acceleration",
                     detail: "Turn it off only if pages draw wrongly.",
                     path: \.hardwareAcceleration, key: "hardware_acceleration")
-                if store.state.relaunchNeeded {
-                    ActionRow(
-                        title: "Relaunch to apply",
-                        detail: "Your windows and tabs come back.",
-                        button: "Relaunch"
-                    ) { store.command("relaunch") }
-                }
                 ToggleRow(
                     title: "Keep running in the background",
                     detail: "Lets extensions and apps keep working after you close every window.",

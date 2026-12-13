@@ -37,6 +37,15 @@ struct ExtensionsPage: View {
                 ) { shortcuts = true }
             }
             Section {
+                Picker(selection: store.flagChoice("extension-mime-request-handling")) {
+                    Text("Don’t install them").tag(0)
+                    Text("Ask to install them").tag(2)
+                    Text("Download them as files").tag(1)
+                } label: {
+                    Labelled(
+                        title: "Extensions from other sites",
+                        detail: "What happens when a site other than the Chrome Web Store offers an extension.")
+                }
                 ToggleRow(
                     title: "Developer mode",
                     detail: "Load extensions from a folder and reload them as you work.",

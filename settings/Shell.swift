@@ -62,16 +62,18 @@ enum Page: String, CaseIterable, Identifiable {
              "accessibility", "focus", "highlight", "caret", "text cursor"]
         case .search:
             ["search engine", "google", "duckduckgo", "suggestions", "site search", "keyword",
-             "shortcut", "tab"]
+             "shortcut", "tab", "search engine collection"]
         case .privacy:
             ["cookies", "tracking", "https", "secure", "do not track", "dns", "doh", "clear",
              "history", "cache", "browsing data", "certificates", "keychain", "preload",
-             "prefetch", "security key", "yubikey", "fido", "pin", "fingerprint", "passkey"]
+             "prefetch", "security key", "yubikey", "fido", "pin", "fingerprint", "passkey",
+             "fingerprinting", "canvas", "webgl", "referrer", "client hints", "punycode",
+             "certificate transparency", "flags", "clear on exit", "old history"]
         case .sites:
             ["permissions", "site settings", "location", "camera", "microphone", "notifications",
              "javascript", "images", "pop-ups", "popups", "sound", "clipboard", "usb", "bluetooth",
              "midi", "ads", "downloads", "sensors", "website data", "storage", "pdf",
-             "link handlers", "mailto", "protocol"] + SiteKind.all.map { $0.title.lowercased() }
+             "link handlers", "mailto", "protocol", "popups to tabs", "beforeunload", "leave page"] + SiteKind.all.map { $0.title.lowercased() }
         case .passwords:
             ["passwords", "sign in", "username", "login", "never saved", "passkeys", "import",
              "export", "csv", "checkup", "weak", "reused", "leaked"]
@@ -80,7 +82,7 @@ enum Page: String, CaseIterable, Identifiable {
              "payment methods"]
         case .extensions:
             ["extensions", "add-ons", "web store", "ublock", "keyboard shortcuts", "developer mode",
-             "unpacked"]
+             "unpacked", "crx", "other sites", "off-store"]
         case .system:
             ["hardware acceleration", "gpu", "proxy", "network", "background", "memory saver",
              "energy saver", "battery", "performance", "relaunch", "keep active", "reset",
@@ -174,8 +176,37 @@ private struct Sidebar: View {
                     store.site = nil
                 }
             }
+            if store.state.relaunchNeeded || store.state.flagsRelaunch {
+                RelaunchCard()
+                    .padding(10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .background(VisualEffect(material: .sidebar).ignoresSafeArea())
+    }
+}
+
+/// Some changes wait for Stead to start again: this offers it.
+private struct RelaunchCard: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Relaunch to apply")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("Your tabs come back.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button("Relaunch") { store.command("relaunch") }
+                .controlSize(.small)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.06)))
     }
 }
 

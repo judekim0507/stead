@@ -143,6 +143,21 @@ struct ToggleRow: View {
     }
 }
 
+/// A switch for one of ungoogled-chromium's flags, which apply on relaunch.
+struct FlagRow: View {
+    @EnvironmentObject var store: Store
+    let title: String
+    var detail: String? = nil
+    let flag: String
+    var inverted = false
+
+    var body: some View {
+        Toggle(isOn: store.flag(flag, inverted: inverted)) {
+            Labelled(title: title, detail: detail)
+        }
+    }
+}
+
 /// A trailing button that removes its row.
 struct RemoveButton: View {
     var help = "Remove"
