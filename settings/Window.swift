@@ -54,7 +54,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             rootView: SettingsView().environmentObject(Store.shared))
         window.setContentSize(Self.size)
         window.delegate = self
-        window.title = "Settings"
+        // The hosted view titles it as it appears, before `window` is set.
+        window.title = Store.shared.page.title
         if !window.setFrameUsingName("SteadSettings") {
             window.center()
         }

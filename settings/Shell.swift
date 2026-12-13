@@ -60,7 +60,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .general:
             ["default browser", "startup", "launch", "restore", "pages", "downloads", "folder",
              "quit", "open files", "import", "bookmarks", "other browsers", "chrome", "arc",
-             "languages", "spell check", "spelling", "profile", "picture", "avatar"]
+             "languages", "spell check", "spelling", "profile", "profiles", "picture", "avatar",
+             "add profile", "delete profile", "switch profile"]
         case .appearance:
             ["zoom", "zoomed sites", "font", "text size", "minimum", "serif", "monospace", "typeface",
              "accessibility", "focus", "highlight", "caret", "text cursor"]
@@ -309,9 +310,11 @@ private struct ProfileCard: View {
     }
 }
 
-private struct RenameProfile: View {
+/// Editing this profile's name and picture, or, `adding`, making a new one.
+struct RenameProfile: View {
     @EnvironmentObject var store: Store
     @Binding var shown: Bool
+    var adding = false
     @State private var name = ""
     @State private var avatar = -1
     @State private var avatars: [(index: Int, label: String, png: String)] = []
@@ -319,9 +322,11 @@ private struct RenameProfile: View {
 
     var body: some View {
         SheetForm(
-            title: "Edit Profile",
-            message: "Stead shows these in the menu bar and the Profiles menu.",
-            confirm: "Save", error: error,
+            title: adding ? "Add a Profile" : "Edit Profile",
+            message: adding
+                ? "A profile keeps its own history, passwords, extensions and sign-ins. It opens in a new window."
+                : "Stead shows these in the menu bar and the Profiles menu.",
+            confirm: adding ? "Add" : "Save", error: error,
             canConfirm: !name.trimmingCharacters(in: .whitespaces).isEmpty,
             cancel: { shown = false },
             done: save
@@ -348,8 +353,10 @@ private struct RenameProfile: View {
             }
         }
         .onAppear {
-            name = store.state.profile.name
-            avatar = store.state.profile.avatar
+            if !adding {
+                name = store.state.profile.name
+                avatar = store.state.profile.avatar
+            }
             let list = store.request("profile_avatars").values["avatars"] as? [[String: Any]] ?? []
             avatars = list.compactMap { item in
                 guard let index = item["index"] as? Int, let png = item["png"] as? String else { return nil }
@@ -377,6 +384,11 @@ private struct RenameProfile: View {
     }
 
     private func save() {
+        if adding {
+            let reply = store.request("profile_add", ["name": name, "avatar": avatar])
+            if reply.ok { shown = false } else { error = reply.error }
+            return
+        }
         if name != store.state.profile.name {
             let reply = store.request("profile_rename", name)
             guard reply.ok else {

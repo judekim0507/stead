@@ -55,6 +55,7 @@ source_set("stead") {
     "stead_settings_handlers.cc",
     "stead_settings_downloads.cc",
     "stead_settings_flags.cc",
+    "stead_settings_profiles.cc",
     "stead_settings_history.cc",
     "stead_settings_security_keys.cc",
     "stead_settings_site_data.cc",

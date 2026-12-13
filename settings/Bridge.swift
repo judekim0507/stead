@@ -67,6 +67,14 @@ struct Snapshot: Codable {
         var avatar = -1
         var avatarPng = ""
     }
+    /// Every profile on this Mac, for the list in General.
+    struct ProfileItem: Codable, Identifiable {
+        var path: String
+        var name: String
+        var avatarPng: String
+        var current: Bool
+        var id: String { path }
+    }
     struct Engine: Codable, Identifiable, Hashable {
         var id: String
         var name: String
@@ -224,6 +232,7 @@ struct Snapshot: Codable {
     }
     var downloads: [Download] = []
     var downloadBubble = true
+    var profiles: [ProfileItem] = []
     var flagsRelaunch = false
     var memorySaver = false
     var memorySaverLevel = 1

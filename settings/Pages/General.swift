@@ -11,9 +11,39 @@ struct GeneralPage: View {
     @State private var adding = false
     @State private var importing = false
     @State private var addingLanguage = false
+    @State private var addingProfile = false
+    @State private var deleting: Snapshot.ProfileItem?
 
     var body: some View {
         Form {
+            Section {
+                ForEach(store.state.profiles) { item in
+                    HStack(spacing: 10) {
+                        // This profile's name as the sidebar shows it.
+                        let name = item.current ? store.state.profile.name : item.name
+                        ProfileAvatar(name: name, png: item.avatarPng, size: 28)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(name.isEmpty ? "Profile" : name).lineLimit(1)
+                            if item.current {
+                                Text("This window’s profile")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if !item.current {
+                            Button("Open") { store.command("profile_open", item.path) }
+                            RemoveButton(help: "Delete \(item.name)") { deleting = item }
+                        }
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("Add Profile…") { addingProfile = true }
+                }
+            } header: {
+                Header("Profiles")
+            }
             Section(header: Header("Default Browser")) {
                 if store.state.defaultBrowser == "yes" {
                     LabeledContent {
@@ -131,6 +161,21 @@ struct GeneralPage: View {
         }
         .sheet(isPresented: $importing) {
             ImportSheet(shown: $importing)
+        }
+        .sheet(isPresented: $addingProfile) {
+            RenameProfile(shown: $addingProfile, adding: true)
+        }
+        .confirmationDialog(
+            "Delete this profile?",
+            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            presenting: deleting
+        ) { item in
+            Button("Delete \(item.name)", role: .destructive) {
+                let reply = store.request("profile_delete", item.path)
+                if !reply.ok { NSSound.beep() }
+            }
+        } message: { item in
+            Text("Its windows close, and its history, passwords, bookmarks and settings are erased from this Mac.")
         }
         .sheet(isPresented: $addingLanguage) {
             AddLanguage(shown: $addingLanguage)
