@@ -376,9 +376,11 @@ private struct Detail: View {
 
     var body: some View {
         let kind = store.page == .sites ? store.site.flatMap(SiteKind.named) : nil
+        let origin = store.page == .sites ? store.site.flatMap(OriginPage.origin) : nil
+        let nested = kind != nil || origin != nil
         VStack(spacing: 0) {
             HStack(spacing: 9) {
-                if let kind {
+                if nested {
                     Button {
                         store.site = nil
                     } label: {
@@ -389,9 +391,11 @@ private struct Detail: View {
                     }
                     .buttonStyle(.plain)
                     .help("Websites")
-                    Tile(symbol: kind.symbol, size: 24)
-                    Text(kind.title)
+                    Tile(symbol: kind?.symbol ?? "globe", size: 24)
+                    Text(kind?.title ?? origin.map(OriginPage.display) ?? "")
                         .font(.system(size: 15, weight: .bold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 } else {
                     Tile(symbol: store.page.symbol, size: 24)
                     Text(store.page.title)
@@ -399,7 +403,7 @@ private struct Detail: View {
                 }
                 Spacer()
             }
-            .padding(.leading, kind == nil ? 22 : 14)
+            .padding(.leading, nested ? 14 : 22)
             .frame(height: SettingsWindow.titlebar)
             Group {
                 switch store.page {
@@ -408,7 +412,13 @@ private struct Detail: View {
                 case .search: SearchPage()
                 case .privacy: PrivacyPage()
                 case .sites:
-                    if let kind { SiteDetailPage(kind: kind) } else { SitesPage() }
+                    if let kind {
+                        SiteDetailPage(kind: kind)
+                    } else if let origin {
+                        OriginPage(origin: origin).id(origin)
+                    } else {
+                        SitesPage()
+                    }
                 case .passwords: PasswordsPage()
                 case .autofill: AutofillPage()
                 case .extensions: ExtensionsPage()

@@ -244,6 +244,15 @@ private struct SiteDataSheet: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            Button {
+                                shown = false
+                                store.site = "origin:https://\(entry.site)"
+                            } label: {
+                                Image(systemName: "slider.horizontal.3")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("\(entry.site)’s permissions")
+                            .accessibilityLabel("\(entry.site)’s permissions")
                             RemoveButton(help: "Remove \(entry.site)’s data") {
                                 store.request("site_data_remove", entry.site)
                             }
@@ -468,5 +477,152 @@ private struct AddSite: View {
         ) {
             SheetField(label: "Site", prompt: "example.com", text: $site)
         }
+    }
+}
+
+/// One website's own choice for each permission, and the data it keeps.
+/// chrome://settings/content/siteDetails, as page info links to it.
+struct OriginPage: View {
+    /// "origin:https://example.com" names one.
+    static func origin(_ target: String) -> String? {
+        target.hasPrefix("origin:") ? String(target.dropFirst(7)) : nil
+    }
+
+    static func display(_ origin: String) -> String {
+        URL(string: origin)?.host() ?? origin
+    }
+
+    @EnvironmentObject var store: Store
+    let origin: String
+    @State private var values: [String: String] = [:]
+    @State private var domain = ""
+    @State private var failed: String?
+
+    private var usage: Snapshot.SiteData? {
+        store.state.siteData.first { $0.site == domain }
+    }
+
+    var body: some View {
+        Form {
+            if let failed {
+                Text(failed).foregroundStyle(.secondary)
+            } else {
+                Section {
+                    LabeledContent {
+                        Button("Remove…") {
+                            confirm(
+                                "Remove \(domain)’s data?",
+                                "You’ll be signed out of \(domain), and it forgets what it stored here.",
+                                button: "Remove"
+                            ) { store.request("site_data_remove", domain) }
+                        }
+                        .disabled(usage == nil)
+                    } label: {
+                        Labelled(title: "Website Data", detail: dataDetail)
+                    }
+                    LabeledContent {
+                        Button("Reset…") {
+                            confirm(
+                                "Reset \(Self.display(origin))’s permissions?",
+                                "It goes back to your defaults for everything.",
+                                button: "Reset"
+                            ) { reset() }
+                        }
+                        .disabled(!values.values.contains { $0 != "default" })
+                    } label: {
+                        Labelled(title: "Permissions", detail: "What this site may do, where it differs from your defaults.")
+                    }
+                }
+                ForEach(SiteKind.groups, id: \.0) { group in
+                    let kinds = group.1.filter { values[$0.id] != nil }
+                    if !kinds.isEmpty {
+                        Section(header: Header(group.0)) {
+                            ForEach(kinds) { kind in row(kind) }
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            load()
+            store.command("site_data_load")
+        }
+        .onChange(of: store.state.sites.map(\.exceptions)) { _, _ in load() }
+        .onChange(of: store.state.sites.map(\.default)) { _, _ in load() }
+    }
+
+    private var dataDetail: String {
+        switch store.state.siteDataState {
+        case "ready":
+            guard let usage else { return "\(domain) keeps nothing on your Mac." }
+            let size = ByteCountFormatter.string(fromByteCount: Int64(usage.size), countStyle: .file)
+            return "\(size) across \(domain)."
+        default:
+            return "Measuring…"
+        }
+    }
+
+    private func row(_ kind: SiteKind) -> some View {
+        Picker(selection: Binding(
+            get: { values[kind.id] ?? "default" },
+            set: { value in
+                store.request("site_origin_set", ["origin": origin, "type": kind.id, "value": value])
+                load()
+            }
+        )) {
+            Text(defaultLabel(kind)).tag("default")
+            Divider()
+            ForEach(choices(kind), id: \.1) { Text($0.0).tag($0.1) }
+        } label: {
+            HStack(spacing: 10) {
+                Tile(symbol: kind.symbol, size: 22)
+                Text(kind.title)
+            }
+        }
+        .accessibilityLabel(kind.title)
+    }
+
+    private func choices(_ kind: SiteKind) -> [(String, String)] {
+        if kind.id == "cookies" {
+            return [("Allow", "allow"), ("Clear when you quit", "session"), ("Block", "block")]
+        }
+        return kind.asks
+            ? [("Ask", "ask"), ("Allow", "allow"), ("Block", "block")]
+            : [("Allow", "allow"), ("Block", "block")]
+    }
+
+    private func defaultLabel(_ kind: SiteKind) -> String {
+        let name: String? = switch store.state.site(kind.id)?.default {
+        case "ask": "Ask"
+        case "allow": "Allow"
+        case "block": "Block"
+        case "session": "Clear when you quit"
+        default: nil
+        }
+        return name.map { "Default (\($0))" } ?? "Default"
+    }
+
+    private func load() {
+        let reply = store.request("site_origin", origin)
+        guard reply.ok else {
+            failed = reply.error ?? "That isn’t a website."
+            return
+        }
+        failed = nil
+        domain = reply.values["domain"] as? String ?? ""
+        var next: [String: String] = [:]
+        for case let item as [String: Any] in reply.values["permissions"] as? [Any] ?? [] {
+            if let id = item["id"] as? String, let value = item["value"] as? String {
+                next[id] = value
+            }
+        }
+        values = next
+    }
+
+    private func reset() {
+        for (id, value) in values where value != "default" {
+            store.request("site_origin_set", ["origin": origin, "type": id, "value": "default"])
+        }
+        load()
     }
 }

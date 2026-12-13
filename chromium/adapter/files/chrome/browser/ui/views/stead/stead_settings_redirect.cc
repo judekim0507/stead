@@ -195,6 +195,12 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
     if (name == "zoomLevels") {
       return "appearance";
     }
+    // One site's permissions, as page info's Site settings opens them.
+    std::string site;
+    if (name == "siteDetails" && net::GetValueForKeyInQuery(url, "site", &site) &&
+        GURL(site).SchemeIsHTTPOrHTTPS()) {
+      return "sites/origin:" + site;
+    }
     if (auto it = kSites.find(name); it != kSites.end()) {
       return "sites/" + std::string(it->second);
     }

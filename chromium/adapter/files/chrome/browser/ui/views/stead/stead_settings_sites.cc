@@ -22,6 +22,11 @@
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/content_settings/core/common/content_settings_utils.h"
+#include "components/url_formatter/url_fixer.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 namespace stead::settings {
 
@@ -174,6 +179,14 @@ class Sites : public Section, public content_settings::Observer {
   bool Command(std::string_view name,
                const base::Value& value,
                base::DictValue& reply) override {
+    if (name == "site_origin") {
+      Origin(value, reply);
+      return true;
+    }
+    if (name == "site_origin_set") {
+      OriginSet(value, reply);
+      return true;
+    }
     if (name != "site_default" && name != "site_set") {
       return false;
     }
@@ -220,6 +233,90 @@ class Sites : public Section, public content_settings::Observer {
   }
 
  private:
+  // "example.com" or "https://example.com/page" to its origin's URL.
+  static GURL OriginURL(const base::Value& value) {
+    const base::DictValue* dict = value.GetIfDict();
+    const std::string* text =
+        value.is_string() ? &value.GetString()
+                          : (dict ? dict->FindString("origin") : nullptr);
+    if (!text) {
+      return GURL();
+    }
+    const GURL url = url_formatter::FixupURL(*text, std::string());
+    if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+      return GURL();
+    }
+    return url::Origin::Create(url).GetURL();
+  }
+
+  // Every permission for one origin: its own choice, or "default", and what
+  // it gets in the end.
+  void Origin(const base::Value& value, base::DictValue& reply) {
+    const GURL url = OriginURL(value);
+    if (!url.is_valid()) {
+      Fail(reply, "That isn’t a website.");
+      return;
+    }
+    base::ListValue permissions;
+    for (const auto& [name, type] : kTypes) {
+      if (!Info(type)) {
+        continue;
+      }
+      content_settings::SettingInfo info;
+      const ContentSetting effective =
+          content_settings::ValueToContentSetting(
+              map_->GetWebsiteSetting(url, url, type, &info));
+      const bool own =
+          info.source == content_settings::SettingSource::kUser &&
+          !info.primary_pattern.MatchesAllHosts();
+      permissions.Append(base::DictValue()
+                             .Set("id", name)
+                             .Set("value", own ? Name(effective) : "default")
+                             .Set("effective", Name(effective)));
+    }
+    const std::string host(url.host());
+    std::string domain = net::registry_controlled_domains::GetDomainAndRegistry(
+        host, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+    reply.Set("origin", url::Origin::Create(url).Serialize());
+    reply.Set("host", host);
+    reply.Set("domain", domain.empty() ? host : domain);
+    reply.Set("permissions", std::move(permissions));
+  }
+
+  // {"origin", "type", "value"}: "default" forgets the origin's own choice,
+  // whatever pattern it was made with.
+  void OriginSet(const base::Value& value, base::DictValue& reply) {
+    const GURL url = OriginURL(value);
+    const base::DictValue* fields = value.GetIfDict();
+    const std::optional<ContentSettingsType> type =
+        fields ? Find(*fields) : std::nullopt;
+    const std::string* choice = fields ? fields->FindString("value") : nullptr;
+    const std::optional<ContentSetting> setting =
+        choice ? Parse(*choice) : std::nullopt;
+    if (!url.is_valid() || !type || !setting) {
+      Fail(reply, "Missing fields.");
+      return;
+    }
+    if (*setting == CONTENT_SETTING_DEFAULT) {
+      content_settings::SettingInfo info;
+      map_->GetWebsiteSetting(url, url, *type, &info);
+      if (info.source == content_settings::SettingSource::kUser &&
+          !info.primary_pattern.MatchesAllHosts()) {
+        map_->SetContentSettingCustomScope(info.primary_pattern,
+                                           info.secondary_pattern, *type,
+                                           CONTENT_SETTING_DEFAULT);
+      }
+      map_->SetContentSettingDefaultScope(url, url, *type,
+                                          CONTENT_SETTING_DEFAULT);
+      return;
+    }
+    if (!Info(*type)->IsSettingValid(*setting)) {
+      Fail(reply, "Not a choice for this permission.");
+      return;
+    }
+    map_->SetContentSettingDefaultScope(url, url, *type, *setting);
+  }
+
   raw_ptr<HostContentSettingsMap> map_;
   base::ScopedObservation<HostContentSettingsMap, content_settings::Observer>
       observation_{this};
