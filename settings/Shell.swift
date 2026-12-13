@@ -66,7 +66,8 @@ enum Page: String, CaseIterable, Identifiable {
              "add profile", "delete profile", "switch profile"]
         case .appearance:
             ["zoom", "zoomed sites", "font", "text size", "minimum", "serif", "monospace", "typeface",
-             "accessibility", "focus", "highlight", "caret", "text cursor"]
+             "accessibility", "focus", "highlight", "caret", "text cursor", "dark mode", "light mode",
+             "theme", "look", "new tab", "background", "wallpaper", "most visited", "tiles"]
         case .search:
             ["search engine", "google", "duckduckgo", "suggestions", "site search", "keyword",
              "shortcut", "tab", "search engine collection"]

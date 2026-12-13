@@ -3,8 +3,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Appearance: page zoom, the sites zoomed on their own, text size and the
-// fonts pages fall back to.
+// Appearance: light or dark, page zoom, the sites zoomed on their own, text
+// size, the fonts pages fall back to, and what a new tab shows.
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,13 @@
 
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
+#include "base/files/file_path.h"
+#include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search/background/ntp_custom_background_service.h"
+#include "chrome/browser/search/background/ntp_custom_background_service_factory.h"
+#include "chrome/browser/themes/theme_service.h"
+#include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "chrome/common/pref_names.h"
@@ -36,6 +42,9 @@ constexpr BooleanPref kBooleans[] = {
     {"focus_highlight", prefs::kAccessibilityFocusHighlightEnabled},
     {"caret_browsing", prefs::kCaretBrowsingEnabled},
     {"tabs_to_links", prefs::kWebkitTabsToLinks},
+    {"ntp_shortcuts", ntp_prefs::kNtpShortcutsVisible},
+    // On: the shortcuts you added. Off: the sites you visit most.
+    {"ntp_own_shortcuts", ntp_prefs::kNtpCustomLinksVisible},
 };
 
 class Appearance : public Section {
@@ -46,7 +55,11 @@ class Appearance : public Section {
            prefs::kWebKitStandardFontFamily, prefs::kWebKitSerifFontFamily,
            prefs::kWebKitSansSerifFontFamily, prefs::kWebKitFixedFontFamily,
            prefs::kAccessibilityFocusHighlightEnabled,
-           prefs::kCaretBrowsingEnabled, prefs::kWebkitTabsToLinks});
+           prefs::kCaretBrowsingEnabled, prefs::kWebkitTabsToLinks,
+           prefs::kBrowserColorScheme, ntp_prefs::kNtpShortcutsVisible,
+           ntp_prefs::kNtpCustomLinksVisible,
+           prefs::kNtpCustomBackgroundDict,
+           prefs::kNtpCustomBackgroundLocalToDevice});
     if (ChromeZoomLevelPrefs* zoom = profile->GetZoomLevelPrefs()) {
       zoom_subscription_ = zoom->RegisterDefaultZoomLevelCallback(this->changed());
     }
@@ -62,6 +75,20 @@ class Appearance : public Section {
   bool Command(std::string_view name,
                const base::Value& value,
                base::DictValue& reply) override {
+    if (name == "ntp_background_choose" || name == "ntp_background_remove") {
+      NtpCustomBackgroundService* backgrounds = background_service();
+      if (!backgrounds) {
+        Fail(reply, "New tabs can’t have a background here.");
+      } else if (name == "ntp_background_remove") {
+        backgrounds->ResetCustomBackgroundInfo();
+      } else if (value.is_string()) {
+        backgrounds->SelectLocalBackgroundImage(
+            base::FilePath::FromUTF8Unsafe(value.GetString()));
+      } else {
+        Fail(reply, "Missing image.");
+      }
+      return true;
+    }
     if (name != "zoom_site_remove") {
       return false;
     }
@@ -89,6 +116,16 @@ class Appearance : public Section {
       out.Set(key, prefs()->GetString(path));
     }
     AddBooleans(prefs(), kBooleans, out);
+    if (ThemeService* theme = ThemeServiceFactory::GetForProfile(profile())) {
+      out.Set("color_scheme",
+              static_cast<int>(theme->GetBrowserColorScheme()));
+    }
+    NtpCustomBackgroundService* backgrounds = background_service();
+    out.Set("ntp_background",
+            backgrounds && !backgrounds->IsCustomBackgroundDisabledByPolicy() &&
+                backgrounds->GetCustomBackground().has_value());
+    out.Set("ntp_background_allowed",
+            backgrounds && !backgrounds->IsCustomBackgroundDisabledByPolicy());
 
     // Sites zoomed on their own, by host.
     content::HostZoomMap::ZoomLevelVector levels =
@@ -120,7 +157,14 @@ class Appearance : public Section {
         return true;
       }
     }
-    if (key == "zoom" && value.is_int()) {
+    if (key == "color_scheme" && value.is_int()) {
+      const int scheme = value.GetInt();
+      ThemeService* theme = ThemeServiceFactory::GetForProfile(profile());
+      if (theme && scheme >= 0 && scheme <= 2) {
+        theme->SetBrowserColorScheme(
+            static_cast<ThemeService::BrowserColorScheme>(scheme));
+      }
+    } else if (key == "zoom" && value.is_int()) {
       const int percent = std::clamp(value.GetInt(), 25, 500);
       if (ChromeZoomLevelPrefs* zoom = profile()->GetZoomLevelPrefs()) {
         zoom->SetDefaultZoomLevelPref(
@@ -142,6 +186,10 @@ class Appearance : public Section {
   }
 
  private:
+  NtpCustomBackgroundService* background_service() {
+    return NtpCustomBackgroundServiceFactory::GetForProfile(profile());
+  }
+
   content::HostZoomMap* zoom_map() {
     return content::HostZoomMap::GetDefaultForBrowserContext(profile());
   }

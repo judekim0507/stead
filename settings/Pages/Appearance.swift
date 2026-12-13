@@ -5,6 +5,7 @@
 
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AppearancePage: View {
     @EnvironmentObject var store: Store
@@ -23,6 +24,13 @@ struct AppearancePage: View {
     var body: some View {
         Form {
             Section(header: Header("Pages")) {
+                Picker(selection: store.binding(\.colorScheme, "color_scheme")) {
+                    Text("Match your Mac").tag(0)
+                    Text("Light").tag(1)
+                    Text("Dark").tag(2)
+                } label: {
+                    Labelled(title: "Look", detail: "For new tabs, and sites that have both a light and a dark design.")
+                }
                 Picker(selection: store.binding(\.zoom, "zoom")) {
                     ForEach(Self.zooms, id: \.self) { Text("\($0)%").tag($0) }
                     if !Self.zooms.contains(store.state.zoom) {
@@ -69,6 +77,35 @@ struct AppearancePage: View {
                 }
             }
             Section {
+                ToggleRow(
+                    title: "Show shortcuts",
+                    detail: "Tiles for sites under the search box.",
+                    path: \.ntpShortcuts, key: "ntp_shortcuts")
+                Picker(selection: store.binding(\.ntpOwnShortcuts, "ntp_own_shortcuts")) {
+                    Text("Sites you visit most").tag(false)
+                    Text("Ones you add").tag(true)
+                } label: {
+                    Labelled(title: "Shortcuts")
+                }
+                .disabled(!store.state.ntpShortcuts)
+                if store.state.ntpBackgroundAllowed {
+                    LabeledContent {
+                        HStack(spacing: 8) {
+                            if store.state.ntpBackground {
+                                Button("Remove") { store.command("ntp_background_remove") }
+                            }
+                            Button("Choose…") { chooseBackground() }
+                        }
+                    } label: {
+                        Labelled(
+                            title: "Background",
+                            detail: store.state.ntpBackground ? "A picture of yours." : "None.")
+                    }
+                }
+            } header: {
+                Header("New Tab")
+            }
+            Section {
                 FontRow(title: "Standard", path: \.fontStandard, key: "font_standard")
                 FontRow(title: "Serif", path: \.fontSerif, key: "font_serif")
                 FontRow(title: "Sans-serif", path: \.fontSans, key: "font_sans")
@@ -104,6 +141,24 @@ struct AppearancePage: View {
             } header: {
                 Header("Accessibility")
             }
+        }
+    }
+}
+
+extension AppearancePage {
+    fileprivate func chooseBackground() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.prompt = "Choose"
+        panel.message = "Choose a picture for new tabs."
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            store.command("ntp_background_choose", url.path)
+        }
+        if let window = SettingsWindow.shared.current {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
         }
     }
 }

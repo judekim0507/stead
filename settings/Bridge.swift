@@ -202,6 +202,12 @@ struct Snapshot: Codable {
     var focusHighlight = false
     var caretBrowsing = false
     var tabsToLinks = false
+    /// 0 follows the Mac, 1 light, 2 dark.
+    var colorScheme = 0
+    var ntpShortcuts = true
+    var ntpOwnShortcuts = false
+    var ntpBackground = false
+    var ntpBackgroundAllowed = true
     var autoOpen = false
     var confirmQuit = false
     // System and performance
