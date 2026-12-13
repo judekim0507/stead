@@ -120,6 +120,8 @@ struct PasswordsPage: View {
                 self.issue = nil
             }
         }
+        .onAppear(perform: presentAsked)
+        .onChange(of: store.sheet) { _, _ in presentAsked() }
         .sheet(item: $open) { password in
             PasswordDetail(password: password) { open = nil }
         }
@@ -178,6 +180,14 @@ struct PasswordsPage: View {
         } else {
             finish(panel.runModal())
         }
+    }
+
+    /// A search result asked for one password ("password:<id>").
+    private func presentAsked() {
+        guard let target = store.sheet, target.hasPrefix("password:") else { return }
+        store.sheet = nil
+        let id = String(target.dropFirst(9))
+        open = store.state.passwords.first { $0.id == id }
     }
 }
 

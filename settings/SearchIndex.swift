@@ -21,6 +21,13 @@ struct SettingEntry: Identifiable, Hashable {
     var isPage = false
     /// A sheet the page opens for it, such as an extension's details.
     var sheet: String? = nil
+    /// Its own picture, in place of the page's symbol.
+    var image: Image? = nil
+
+    enum Image: Hashable {
+        case favicon(Data?, host: String)
+        case file(String)
+    }
 
     var id: String { "\(page.rawValue)/\(site ?? "")/\(title)\(isPage ? "/page" : "")" }
 
@@ -204,6 +211,19 @@ extension SettingEntry {
     ]
 }
 
+/// The host in a content-settings pattern like "[*.]example.com:443".
+enum SitePattern {
+    static func host(_ pattern: String) -> String {
+        var text = pattern
+        for prefix in ["https://", "http://", "[*.]"] where text.hasPrefix(prefix) {
+            text.removeFirst(prefix.count)
+        }
+        if let colon = text.firstIndex(of: ":") { text = String(text[..<colon]) }
+        if let slash = text.firstIndex(of: "/") { text = String(text[..<slash]) }
+        return text == "*" ? "" : text
+    }
+}
+
 /// Finds settings by what someone types: a title, a word in its explanation,
 /// or what else it goes by. Every word typed has to be explained.
 enum SettingsSearch {
@@ -234,11 +254,40 @@ enum SettingsSearch {
     /// Settings, then the things you have: extensions by name.
     @MainActor
     static func entries(_ state: Snapshot) -> [SettingEntry] {
-        SettingEntry.all + state.extensions.map { item in
+        let extensions = state.extensions.map { item in
             SettingEntry(
                 page: .extensions, title: item.name, detail: item.description.isEmpty ? nil : item.description,
-                section: "Installed", terms: ["extension"], symbol: "puzzlepiece.extension.fill", sheet: item.id)
+                section: "Installed", terms: ["extension"], symbol: "puzzlepiece.extension.fill", sheet: item.id,
+                image: .file(item.icon))
         }
+        let passwords = state.passwords.map { item in
+            SettingEntry(
+                page: .passwords, title: item.site, detail: item.username.isEmpty ? nil : item.username,
+                section: "Saved", terms: ["password", "login", item.username], symbol: "key.fill",
+                sheet: "password:\(item.id)", image: .favicon(nil, host: item.site))
+        }
+        let engines = state.engines.map { engine in
+            SettingEntry(
+                page: .search, title: engine.name, detail: engine.keyword.isEmpty ? nil : "Shortcut: \(engine.keyword)",
+                section: engine.active ? "Search Engines" : "Turned off", terms: ["search engine", engine.keyword],
+                symbol: "magnifyingglass",
+                image: .favicon(engine.icon, host: URL(string: engine.url)?.host() ?? engine.name))
+        }
+        // Every site with a permission of its own: its page lists them all.
+        var hosts: [String] = []
+        for site in state.sites {
+            for exception in site.exceptions {
+                let host = OriginPage.display("https://" + SitePattern.host(exception.pattern))
+                if !host.isEmpty, !hosts.contains(host) { hosts.append(host) }
+            }
+        }
+        let sites = hosts.map { host in
+            SettingEntry(
+                page: .sites, title: host, detail: "What this site may do, and the data it keeps.",
+                section: "Sites", terms: ["site", "permissions"], site: "origin:https://\(host)",
+                symbol: "globe", image: .favicon(nil, host: host))
+        }
+        return SettingEntry.all + extensions + passwords + engines + sites
     }
 
     static func search(_ query: String, in entries: [SettingEntry] = SettingEntry.all) -> [Result] {

@@ -98,7 +98,21 @@ private struct ResultRow: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 11) {
-                Tile(symbol: entry.symbol ?? entry.page.symbol, size: 28)
+                Group {
+                    switch entry.image {
+                    case .favicon(let data, let host):
+                        Favicon(data: data, host: host)
+                    case .file(let path):
+                        if let image = NSImage(contentsOfFile: path) {
+                            Image(nsImage: image).resizable().interpolation(.high).frame(width: 24, height: 24)
+                        } else {
+                            Tile(symbol: entry.symbol ?? entry.page.symbol, size: 28)
+                        }
+                    case nil:
+                        Tile(symbol: entry.symbol ?? entry.page.symbol, size: 28)
+                    }
+                }
+                .frame(width: 28, height: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Self.marked(entry.title, query: query))
                         .font(.system(size: 13))
