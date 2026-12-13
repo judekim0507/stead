@@ -1,0 +1,37 @@
+--- a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
++++ b/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/check_deref.h"
+ #include "base/logging.h"
++#include "build/build_config.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
+ #include "chrome/browser/ui/customize_chrome/side_panel_controller.h"
+@@ -19,6 +20,11 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_settings_redirect.h"
++#include "url/gurl.h"
++#endif
++
+ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(CustomizeButtonsHandler,
+                                       kCustomizeChromeButtonElementId);
+ 
+@@ -110,6 +116,14 @@
+     bool visible,
+     CustomizeChromeSection section,
+     customize_buttons::mojom::SidePanelOpenTrigger trigger) {
++#if BUILDFLAG(IS_MAC)
++  // Stead: what a new tab shows is set in the native Settings window.
++  if (visible && stead::MaybeShowNativeSettings(
++                     profile_, GURL("chrome://settings/appearance"))) {
++    NotifyCustomizeChromeSidePanelVisibilityChanged(false);
++    return;
++  }
++#endif
+   customize_chrome::SidePanelController*
+       customize_chrome_side_panel_controller =
+           SetCustomizeChromeEntryChangedCallback();
