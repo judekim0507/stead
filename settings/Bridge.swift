@@ -353,6 +353,36 @@ final class Store: ObservableObject {
     @Published var page: Page = .general
     /// Within Websites, the permission on show.
     @Published var site: String?
+    /// The setting a search result asked to see: its page scrolls to the row
+    /// with this title and lights it for a moment.
+    @Published var reveal: Reveal?
+    /// The reveal a row has already answered.
+    var revealed: UUID?
+    struct Reveal: Equatable {
+        let key: String
+        let token = UUID()
+    }
+
+    /// Opens a search result: its page, and the row itself.
+    func open(_ entry: SettingEntry) {
+        page = entry.page
+        site = entry.site
+        if let sheet = entry.sheet {
+            self.sheet = sheet
+            reveal = nil
+            return
+        }
+        guard entry.site == nil, !entry.isPage else {
+            reveal = nil
+            return
+        }
+        let shown = Reveal(key: SettingsSearch.normalized(entry.title))
+        reveal = shown
+        // Once lit, the row is just a row again, even on the next visit.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            if self?.reveal == shown { self?.reveal = nil }
+        }
+    }
     /// A sheet a link asked for, such as "clear" on Privacy; the page
     /// presents it and sets this back to nil.
     @Published var sheet: String?

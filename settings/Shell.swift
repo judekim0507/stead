@@ -96,7 +96,7 @@ enum Page: String, CaseIterable, Identifiable {
             ["autofill", "addresses", "payment", "cards", "credit card", "phone", "email",
              "payment methods"]
         case .extensions:
-            ["extensions", "add-ons", "web store", "ublock", "keyboard shortcuts", "developer mode",
+            ["extensions", "add-ons", "web store", "keyboard shortcuts", "developer mode",
              "unpacked", "crx", "other sites", "off-store", "update", "updates"]
         case .system:
             ["hardware acceleration", "gpu", "proxy", "network", "background", "memory saver",
@@ -123,19 +123,51 @@ enum Page: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @EnvironmentObject var store: Store
     @State private var query = ""
+    @State private var selected = 0
+    @FocusState private var searching: Bool
 
     var body: some View {
+        let searchText = query.trimmingCharacters(in: .whitespaces)
+        let results = SettingsSearch.search(searchText, in: SettingsSearch.entries(store.state))
         HStack(spacing: 0) {
-            Sidebar(query: $query)
-                .frame(width: 216)
-            Detail()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .windowBackgroundColor))
+            Sidebar(
+                query: $query, results: results, searching: $searching,
+                move: { step in
+                    guard !results.isEmpty else { return }
+                    selected = max(0, min(results.count - 1, selected + step))
+                },
+                submit: {
+                    if results.indices.contains(selected) { open(results[selected].entry) }
+                }
+            )
+            .frame(width: 216)
+            Group {
+                if searchText.isEmpty {
+                    Detail()
+                } else {
+                    SearchResults(query: searchText, results: results, selected: $selected, open: open)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
         .ignoresSafeArea()
+        .background {
+            // ⌘F goes to the search field, as in System Settings.
+            Button("Search") { searching = true }
+                .keyboardShortcut("f")
+                .hidden()
+        }
+        .onChange(of: query) { _, _ in selected = 0 }
         .onChange(of: store.page, initial: true) { _, page in
             SettingsWindow.shared.retitle(page.title)
         }
+    }
+
+    private func open(_ entry: SettingEntry) {
+        store.open(entry)
+        query = ""
+        searching = false
     }
 }
 
@@ -144,12 +176,16 @@ struct SettingsView: View {
 private struct Sidebar: View {
     @EnvironmentObject var store: Store
     @Binding var query: String
+    let results: [SettingsSearch.Result]
+    var searching: FocusState<Bool>.Binding
+    let move: (Int) -> Void
+    let submit: () -> Void
     @State private var renaming = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: SettingsWindow.titlebar)
-            SearchField(text: $query)
+            SearchField(text: $query, focused: searching, move: move, submit: submit)
                 .padding(.horizontal, 10)
             ProfileCard(name: store.state.profile.name, png: store.state.profile.avatarPng) { renaming = true }
                 .padding(.horizontal, 10)
@@ -160,7 +196,9 @@ private struct Sidebar: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Page.groups.indices, id: \.self) { index in
                         let (header, pages) = Page.groups[index]
-                        let shown = pages.filter { $0.matches(query) }
+                        let found = Set(results.map(\.entry.page))
+                        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+                        let shown = pages.filter { !searching || found.contains($0) }
                         if !shown.isEmpty {
                             if let header {
                                 Text(header)
@@ -171,9 +209,10 @@ private struct Sidebar: View {
                                     .padding(.bottom, 4)
                             }
                             ForEach(shown) { item in
-                                SidebarRow(page: item, selected: item == store.page) {
+                                SidebarRow(page: item, selected: !searching && item == store.page) {
                                     store.page = item
                                     store.site = nil
+                                    query = ""
                                 }
                             }
                         }
@@ -183,15 +222,6 @@ private struct Sidebar: View {
                 .padding(.bottom, 12)
             }
             .scrollIndicators(.never)
-            .onChange(of: query) { _, query in
-                // Searching shows the first page that matches.
-                if !store.page.matches(query),
-                   let first = Page.allCases.first(where: { $0.matches(query) })
-                {
-                    store.page = first
-                    store.site = nil
-                }
-            }
             if store.state.relaunchNeeded || store.state.flagsRelaunch {
                 RelaunchCard()
                     .padding(10)
@@ -228,17 +258,34 @@ private struct RelaunchCard: View {
 
 private struct SearchField: View {
     @Binding var text: String
-    @FocusState private var focused: Bool
+    var focused: FocusState<Bool>.Binding
+    let move: (Int) -> Void
+    let submit: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField("Search", text: $text)
+            TextField("Search Settings", text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
-                .focused($focused)
+                .focused(focused)
+                .accessibilityLabel("Search Settings")
+                .onSubmit(submit)
+                .onKeyPress(.downArrow) {
+                    move(1)
+                    return .handled
+                }
+                .onKeyPress(.upArrow) {
+                    move(-1)
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    if text.isEmpty { return .ignored }
+                    text = ""
+                    return .handled
+                }
             if !text.isEmpty {
                 Button {
                     text = ""
@@ -247,12 +294,13 @@ private struct SearchField: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 9)
         .frame(height: 28)
         .background(Capsule().fill(Color.primary.opacity(0.07)))
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(focused ? 0.25 : 0.06), lineWidth: 1))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(focused.wrappedValue ? 0.25 : 0.06), lineWidth: 1))
     }
 }
 
@@ -475,6 +523,9 @@ private struct Detail: View {
             }
             .padding(.leading, nested ? 14 : 22)
             .frame(height: SettingsWindow.titlebar)
+            // Rows scroll under the title, not through it.
+            .background(Color(nsColor: .windowBackgroundColor))
+            .zIndex(1)
             Group {
                 switch store.page {
                 case .general: GeneralPage()
@@ -504,6 +555,8 @@ private struct Detail: View {
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 0, for: .scrollContent)
+            .environment(\.reveal, store.reveal)
+            .background(RevealSeeker(reveal: store.reveal))
         }
     }
 }

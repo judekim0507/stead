@@ -154,7 +154,7 @@ struct SitesPage: View {
                 } label: {
                     HStack(spacing: 10) {
                         Tile(symbol: "doc.richtext.fill", size: 22)
-                        Text("PDFs")
+                        Text("PDFs").revealable("PDFs")
                     }
                 }
                 Button {

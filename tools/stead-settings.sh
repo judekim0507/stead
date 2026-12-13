@@ -13,4 +13,8 @@ xcrun swiftc -emit-library -O -parse-as-library -swift-version 5 \
 for symbol in stead_settings_show_v1 stead_settings_update_v1 stead_settings_close_v1; do
     /usr/bin/nm -gjU "$out" | grep -Fxq "_$symbol" || { echo "stead-settings: missing $symbol" >&2; exit 1; }
 done
+if ! missing=$(python3 tools/settings-index.py --check); then
+    echo "stead-settings: search can't find these yet; add them to settings/SearchIndex.swift:" >&2
+    echo "$missing" | sed 's/^/  /' >&2
+fi
 echo "Built $out"

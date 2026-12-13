@@ -64,6 +64,158 @@ struct Labelled: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .revealable(title)
+    }
+}
+
+private struct RevealKey: EnvironmentKey {
+    static let defaultValue: Store.Reveal? = nil
+}
+
+extension EnvironmentValues {
+    /// The row a search result is showing, if any.
+    var reveal: Store.Reveal? {
+        get { self[RevealKey.self] }
+        set { self[RevealKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Marks the row a search result for `title` scrolls to and lights.
+    func revealable(_ title: String) -> some View {
+        modifier(Revealable(key: SettingsSearch.normalized(title)))
+    }
+}
+
+/// Lights a row a search led to, then lets it fade: the way System Settings
+/// shows where the setting you looked for is.
+private struct Revealable: ViewModifier {
+    @Environment(\.reveal) private var reveal
+    let key: String
+    @State private var lit = false
+    @State private var anchor = RevealAnchor.Handle()
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.accentColor.opacity(lit ? 0.3 : 0))
+                    .padding(.horizontal, -7)
+                    .padding(.vertical, -4))
+            .background(RevealAnchor(handle: anchor))
+            .onChange(of: reveal, initial: true) { _, reveal in
+                guard let reveal, matches(reveal.key), Store.shared.revealed != reveal.token else { return }
+                Store.shared.revealed = reveal.token
+                // The page may still be laying out: center once it has.
+                DispatchQueue.main.async { anchor.view?.centerInScrollView() }
+                lit = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                    withAnimation(.easeOut(duration: 0.9)) { lit = false }
+                }
+            }
+    }
+
+    /// "Default browser" finds "Stead is your default browser" too.
+    private func matches(_ wanted: String) -> Bool {
+        key == wanted || (wanted.count > 3 && key.hasSuffix(" " + wanted))
+    }
+}
+
+/// A plain view behind a row, so AppKit can scroll the row into the middle.
+private struct RevealAnchor: NSViewRepresentable {
+    final class Handle {
+        weak var view: NSView?
+    }
+
+    let handle: Handle
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        handle.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        handle.view = view
+    }
+}
+
+extension NSView {
+    /// Scrolls the nearest scroll view so this view sits in its middle.
+    func centerInScrollView() {
+        guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let frame = convert(bounds, to: document)
+        var origin = clip.bounds.origin
+        let visible = clip.bounds.height
+        origin.y = document.isFlipped
+            ? frame.midY - visible / 2
+            : frame.midY - visible / 2
+        origin.y = max(0, min(origin.y, document.frame.height - visible))
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.3
+            context.allowsImplicitAnimation = true
+            clip.animator().setBoundsOrigin(origin)
+        }
+        scroll.reflectScrolledClipView(clip)
+    }
+}
+
+/// Finds the scroll view a page draws in, to page through it until a row a
+/// search asked for has been laid out: long pages make rows only as they
+/// come into view.
+struct RevealSeeker: NSViewRepresentable {
+    let reveal: Store.Reveal?
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let reveal, context.coordinator.token != reveal.token else { return }
+        context.coordinator.token = reveal.token
+        seek(from: view, token: reveal.token, step: 0)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var token: UUID?
+    }
+
+    private func seek(from view: NSView, token: UUID, step: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (step == 0 ? 0.15 : 0.06)) {
+            guard Store.shared.revealed != token, step < 40, let scroll = Self.scrollView(near: view) else { return }
+            let clip = scroll.contentView
+            guard let document = scroll.documentView else { return }
+            var origin = clip.bounds.origin
+            let end = document.frame.height - clip.bounds.height
+            if step == 0 {
+                origin.y = 0
+            } else {
+                guard origin.y < end - 1 else { return }
+                origin.y = min(end, origin.y + clip.bounds.height * 0.8)
+            }
+            clip.setBoundsOrigin(origin)
+            scroll.reflectScrolledClipView(clip)
+            seek(from: view, token: token, step: step + 1)
+        }
+    }
+
+    /// The biggest scroll view that overlaps this view, in its window.
+    private static func scrollView(near view: NSView) -> NSScrollView? {
+        guard let root = view.window?.contentView else { return nil }
+        let area = view.convert(view.bounds, to: nil)
+        var best: NSScrollView?
+        func visit(_ node: NSView) {
+            if let scroll = node as? NSScrollView,
+               scroll.convert(scroll.bounds, to: nil).intersects(area),
+               (scroll.documentView?.frame.height ?? 0) > (best?.documentView?.frame.height ?? 0)
+            {
+                best = scroll
+            }
+            node.subviews.forEach(visit)
+        }
+        visit(root)
+        return best
     }
 }
 
@@ -79,6 +231,7 @@ struct Header: View {
         Text(text)
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.secondary)
+            .revealable(text)
     }
 }
 
