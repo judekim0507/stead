@@ -45,7 +45,8 @@ struct TabSnapshot {
 
 // One row of the address field's suggestions.
 struct SuggestionSnapshot {
-  // "search", "history" (a past search), "url" or "tab" (switch to it).
+  // "search", "history" (a past search), "url", "tab" (switch to it) or
+  // "setting" (opens Settings there).
   std::string kind;
   std::string title;   // UTF-8: the query, or the page's title.
   std::string detail;  // UTF-8: the page's address, if titled.

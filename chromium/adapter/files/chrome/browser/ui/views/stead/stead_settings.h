@@ -6,7 +6,9 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_STEAD_STEAD_SETTINGS_H_
 #define CHROME_BROWSER_UI_VIEWS_STEAD_STEAD_SETTINGS_H_
 
+#include <string>
 #include <string_view>
+#include <vector>
 
 class BrowserWindowInterface;
 class Profile;
@@ -22,6 +24,17 @@ inline constexpr char kSteadSettingsLibraryName[] = "libstead_settings.dylib";
 void ShowSteadSettings(BrowserWindowInterface* browser,
                        std::string_view page = {});
 void ShowSteadSettings(Profile* profile, std::string_view page = {});
+
+// A setting the address bar offers: Settings' own search, by name.
+struct SteadSettingsMatch {
+  std::string id;      // What ShowSteadSettings(…, "open:" + id) opens.
+  std::u16string title;
+  std::u16string where;  // "Websites › Permissions".
+};
+
+// The few settings named like `query`, strongest first. Empty until the
+// window's library has loaded; the first call starts loading it.
+std::vector<SteadSettingsMatch> SearchSteadSettings(std::string_view query);
 
 // True once the window's library failed to load, when chrome://settings is
 // Chromium's page again.

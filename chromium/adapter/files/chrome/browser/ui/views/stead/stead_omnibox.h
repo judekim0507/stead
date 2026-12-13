@@ -22,6 +22,8 @@ class TemplateURL;
 class TemplateURLService;
 struct AutocompleteMatch;
 
+#include "chrome/browser/ui/views/stead/stead_settings.h"
+
 namespace stead {
 
 // The sidebar's address field, run by Chrome's own autocomplete: the same
@@ -84,8 +86,13 @@ class SteadOmnibox : public AutocompleteController::Observer {
   std::u16string FieldText(size_t* completion) const;
   const std::u16string& typed() const { return typed_; }
 
-  // The suggestion at `index`, if any.
+  // The rows as shown: the first suggestion, then settings named like
+  // what's typed, then the other suggestions.
+  int RowCount() const;
+  // The suggestion at row `index`, if it is one.
   const AutocompleteMatch* MatchAt(int index) const;
+  // The setting at row `index`, if it is one.
+  const SteadSettingsMatch* SettingAt(int index) const;
   // The search engine's name ("Google").
   std::u16string EngineName() const;
   // The name of the engine `match` searches with.
@@ -97,6 +104,8 @@ class SteadOmnibox : public AutocompleteController::Observer {
 
  private:
   void Start(bool focus, bool prevent_inline);
+  // How many of the autocomplete results are shown.
+  int MatchCount() const;
   TemplateURLService* service() const;
 
   raw_ptr<Profile> profile_;
@@ -112,6 +121,7 @@ class SteadOmnibox : public AutocompleteController::Observer {
   // The searched site's keyword ("youtube.com"); empty for none.
   std::u16string keyword_;
   GURL site_page_;
+  std::vector<SteadSettingsMatch> settings_;
 };
 
 }  // namespace stead

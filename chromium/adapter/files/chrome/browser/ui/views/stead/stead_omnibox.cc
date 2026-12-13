@@ -11,6 +11,7 @@
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
@@ -34,6 +35,18 @@ bool IsBlankPage(const GURL& url) {
   return url.is_empty() || url.IsAboutBlank() ||
          (url.SchemeIs("chrome") &&
           (url.host() == "newtab" || url.host() == "new-tab-page"));
+}
+
+// At most this many rows, settings included.
+constexpr int kMaxRows = 8;
+constexpr size_t kMaxSettings = 2;
+
+// Settings are offered for words, not for addresses.
+bool LooksLikeWords(std::u16string_view text) {
+  const std::u16string_view trimmed =
+      base::TrimWhitespace(text, base::TRIM_ALL);
+  return trimmed.size() >= 3 &&
+         trimmed.find_first_of(u"./:") == std::u16string_view::npos;
 }
 
 }  // namespace
@@ -105,6 +118,14 @@ void SteadOmnibox::Start(bool focus, bool prevent_inline) {
   input.set_allow_exact_keyword_match(!keyword_.empty());
   input.set_focus_type(focus ? metrics::OmniboxFocusType::INTERACTION_FOCUS
                              : metrics::OmniboxFocusType::INTERACTION_DEFAULT);
+  settings_.clear();
+  if (keyword_.empty() && LooksLikeWords(typed_)) {
+    settings_ = SearchSteadSettings(base::UTF16ToUTF8(
+        base::TrimWhitespace(typed_, base::TRIM_ALL)));
+    if (settings_.size() > kMaxSettings) {
+      settings_.resize(kMaxSettings);
+    }
+  }
   controller_->Start(input);
   // The synchronous providers have already answered; show them now.
   OnResultChanged(controller_.get(), true);
@@ -115,25 +136,25 @@ void SteadOmnibox::OnResultChanged(AutocompleteController* controller,
   if (!editing_) {
     return;
   }
-  const AutocompleteResult& matches = controller_->result();
+  const int rows = RowCount();
   // Typing highlights the first suggestion (what Enter opens), as in
   // Chrome; on focus nothing is highlighted until an arrow key.
   const bool typed = (!typed_.empty() || !keyword_.empty()) &&
                      controller_->input().focus_type() !=
                                             metrics::OmniboxFocusType::
                                                 INTERACTION_FOCUS;
-  if (matches.empty()) {
+  if (!rows) {
     selected_ = -1;
   } else if (typed && default_match_changed) {
     selected_ = 0;
   } else {
-    selected_ = std::min(selected_, static_cast<int>(matches.size()) - 1);
+    selected_ = std::min(selected_, rows - 1);
   }
   changed_.Run();
 }
 
 bool SteadOmnibox::Move(int delta) {
-  const int count = static_cast<int>(result().size());
+  const int count = RowCount();
   if (!editing_ || !count) {
     return false;
   }
@@ -148,7 +169,8 @@ bool SteadOmnibox::Move(int delta) {
 }
 
 void SteadOmnibox::Point(int index) {
-  if (!editing_ || !MatchAt(index) || (index == selected_ && pointed_)) {
+  if (!editing_ || (!MatchAt(index) && !SettingAt(index)) ||
+      (index == selected_ && pointed_)) {
     return;
   }
   selected_ = index;
@@ -241,6 +263,7 @@ GURL SteadOmnibox::SiteHome() const {
 std::u16string SteadOmnibox::FieldText(size_t* completion) const {
   *completion = 0;
   const AutocompleteMatch* match = MatchAt(selected_);
+  // A setting leaves the field as typed.
   if (!match) {
     return typed_;
   }
@@ -264,11 +287,44 @@ std::u16string SteadOmnibox::FieldText(size_t* completion) const {
   return match->fill_into_edit;
 }
 
+int SteadOmnibox::MatchCount() const {
+  return std::min(static_cast<int>(result().size()),
+                  kMaxRows - static_cast<int>(settings_.size()));
+}
+
+int SteadOmnibox::RowCount() const {
+  return MatchCount() + static_cast<int>(settings_.size());
+}
+
+// Row 0 is the first suggestion (what Enter opens as typed), settings
+// follow it, then the rest.
 const AutocompleteMatch* SteadOmnibox::MatchAt(int index) const {
-  if (index < 0 || static_cast<size_t>(index) >= result().size()) {
+  const int matches = MatchCount();
+  const int settings = static_cast<int>(settings_.size());
+  if (index < 0 || !matches) {
     return nullptr;
   }
-  return &result().match_at(static_cast<size_t>(index));
+  int match = -1;
+  if (index == 0) {
+    match = 0;
+  } else if (index > settings) {
+    match = index - settings;
+  }
+  if (match < 0 || match >= matches) {
+    return nullptr;
+  }
+  return &result().match_at(static_cast<size_t>(match));
+}
+
+const SteadSettingsMatch* SteadOmnibox::SettingAt(int index) const {
+  const int settings = static_cast<int>(settings_.size());
+  // With no suggestions yet, the settings are the rows.
+  const int first = MatchCount() ? 1 : 0;
+  const int at = index - first;
+  if (at < 0 || at >= settings) {
+    return nullptr;
+  }
+  return &settings_[static_cast<size_t>(at)];
 }
 
 std::u16string SteadOmnibox::EngineName() const {

@@ -32,6 +32,7 @@
 #include "base/scoped_observation.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -58,6 +59,9 @@ using SettingsShowFn = void (*)(const char* json,
 using SettingsUpdateFn = void (*)(const char* json);
 using SettingsCloseFn = void (*)();
 using SettingsEventFn = void (*)(const char* json);
+// The address bar's search: a malloc'd JSON list, freed by SettingsFreeFn.
+using SettingsSearchFn = char* (*)(const char* query);
+using SettingsFreeFn = void (*)(char* json);
 
 struct SettingsApi {
   SettingsShowFn show = nullptr;
@@ -65,7 +69,14 @@ struct SettingsApi {
   SettingsCloseFn close = nullptr;
   // Replies to the window's requests, and events outside the snapshot.
   SettingsEventFn event = nullptr;
+  // Optional: older libraries lack them.
+  SettingsSearchFn search = nullptr;
+  SettingsFreeFn free = nullptr;
 };
+
+// Set once the library has loaded, for synchronous callers.
+const SettingsApi* g_loaded_api = nullptr;
+bool g_loading_api = false;
 
 std::string Verify(const base::FilePath& frameworks) {
   std::string real_path;
@@ -104,6 +115,14 @@ const SettingsApi* LoadOnce(const std::string& real_path) {
       dlsym(handle, "stead_settings_close_v1"));
   api->event = reinterpret_cast<SettingsEventFn>(
       dlsym(handle, "stead_settings_event_v1"));
+  api->search = reinterpret_cast<SettingsSearchFn>(
+      dlsym(handle, "stead_settings_search_v1"));
+  api->free = reinterpret_cast<SettingsFreeFn>(
+      dlsym(handle, "stead_settings_free_v1"));
+  if (!api->search || !api->free) {
+    api->search = nullptr;
+    api->free = nullptr;
+  }
   if (!api->show || !api->update || !api->close || !api->event) {
     LOG(ERROR) << "Stead settings: missing a v1 entry point";
     delete api;
@@ -125,6 +144,7 @@ void LoadSettingsLibrary(base::OnceCallback<void(const SettingsApi*)> reply) {
       base::BindOnce(&VerifyOnce, frameworks),
       base::BindOnce([](std::string path) {
         static const SettingsApi* const api = LoadOnce(path);
+        g_loaded_api = api;
         return api;
       }).Then(std::move(reply)));
 }
@@ -340,6 +360,46 @@ bool g_failed_to_load = false;
 
 bool NativeSettingsFailedToLoad() {
   return g_failed_to_load;
+}
+
+std::vector<SteadSettingsMatch> SearchSteadSettings(std::string_view query) {
+  if (!g_loaded_api) {
+    if (!g_loading_api && !g_failed_to_load) {
+      g_loading_api = true;
+      LoadSettingsLibrary(base::BindOnce([](const SettingsApi*) {
+        g_loading_api = false;
+      }));
+    }
+    return {};
+  }
+  if (!g_loaded_api->search) {
+    return {};
+  }
+  char* json = g_loaded_api->search(std::string(query).c_str());
+  if (!json) {
+    return {};
+  }
+  std::optional<base::Value> parsed = base::JSONReader::Read(
+      json, base::JSON_PARSE_RFC);
+  g_loaded_api->free(json);
+  std::vector<SteadSettingsMatch> matches;
+  if (!parsed || !parsed->is_list()) {
+    return matches;
+  }
+  for (const base::Value& item : parsed->GetList()) {
+    const base::DictValue* dict = item.GetIfDict();
+    if (!dict) {
+      continue;
+    }
+    const std::string* id = dict->FindString("id");
+    const std::string* title = dict->FindString("title");
+    const std::string* where = dict->FindString("where");
+    if (id && title) {
+      matches.push_back({*id, base::UTF8ToUTF16(*title),
+                         where ? base::UTF8ToUTF16(*where) : std::u16string()});
+    }
+  }
+  return matches;
 }
 
 void ShowSteadSettings(Profile* profile, std::string_view page) {

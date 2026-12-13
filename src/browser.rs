@@ -280,7 +280,8 @@ impl SiteBadge {
 
 /// One of the address field's suggestions.
 struct SuggestionRow {
-    /// "search", "history" (a past search), "url" or "tab" (switch to it).
+    /// "search", "history" (a past search), "url", "tab" (switch to it) or
+    /// "setting" (opens Settings there).
     kind: SharedString,
     title: SharedString,
     detail: SharedString,
@@ -3127,6 +3128,7 @@ impl Browser {
             "search" => "search",
             "history" => "clock",
             "tab" => "tab",
+            "setting" => "sliders",
             _ => "globe",
         };
         let leading = match &row.icon {

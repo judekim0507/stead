@@ -1333,6 +1333,13 @@ void SteadSidebarHost::OnEditingEnded() {
 }
 
 bool SteadSidebarHost::OpenSuggestion(int index) {
+  if (const SteadSettingsMatch* setting =
+          omnibox_ ? omnibox_->SettingAt(index) : nullptr) {
+    const std::string target = "open:" + setting->id;
+    [objc_->container endEditing];
+    ShowSteadSettings(browser_, target);
+    return true;
+  }
   const AutocompleteMatch* match = omnibox_ ? omnibox_->MatchAt(index) : nullptr;
   if (!match || !match->destination_url.is_valid()) {
     return false;
@@ -1711,7 +1718,6 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
       }
       return base::UTF16ToUTF8(text);
     };
-    const AutocompleteResult& result = omnibox_->result();
     if (const TemplateURL* site = omnibox_->Site()) {
       snapshot.site.name = base::UTF16ToUTF8(site->short_name());
       snapshot.site.icon = SuggestionIcon(omnibox_->site_page());
@@ -1721,11 +1727,26 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
           SuggestionIcon(omnibox_->TabOffer()->destination_url);
     }
     // An empty site search has nothing to suggest: Enter opens the site.
-    const size_t rows =
-        omnibox_->Site() && omnibox_->typed().empty() ? 0 : result.size();
-    for (size_t i = 0; i < std::min<size_t>(rows, 8); ++i) {
-      const AutocompleteMatch& match = result.match_at(i);
+    const int rows = omnibox_->Site() && omnibox_->typed().empty()
+                         ? 0
+                         : omnibox_->RowCount();
+    for (int i = 0; i < rows; ++i) {
       SuggestionSnapshot row;
+      if (const SteadSettingsMatch* setting = omnibox_->SettingAt(i)) {
+        row.kind = "setting";
+        row.title = base::UTF16ToUTF8(setting->title);
+        row.detail = setting->where.empty()
+                         ? "Settings"
+                         : "Settings › " + base::UTF16ToUTF8(setting->where);
+        row.hint = "Open Settings";
+        snapshot.suggestions.push_back(std::move(row));
+        continue;
+      }
+      const AutocompleteMatch* found = omnibox_->MatchAt(i);
+      if (!found) {
+        continue;
+      }
+      const AutocompleteMatch& match = *found;
       if (AutocompleteMatch::IsSearchType(match.type)) {
         row.kind = match.type == omnibox::AutocompleteMatchType::kSearchHistory
                        ? "history"

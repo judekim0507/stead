@@ -52,6 +52,29 @@ public func steadSettingsEvent(_ json: UnsafePointer<CChar>?) {
     }
 }
 
+/// The address bar's search: the few settings named like `query`, as a JSON
+/// list of {id, title, where}. Free it with stead_settings_free_v1.
+@_cdecl("stead_settings_search_v1")
+public func steadSettingsSearch(_ query: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+    let text = query.map { String(cString: $0) } ?? ""
+    let json: String? = MainActor.assumeIsolated {
+        let found = SettingsSearch.search(text, in: SettingsSearch.entries(Store.shared.state))
+            // Only what's named that way, not words on the way to a search
+            // ("cook" isn't Cookies yet): an address bar shows few rows.
+            .filter { ($0.score >= 1000 || ($0.score >= 800 && text.count >= 6)) && $0.entry.page != .experiments }
+            .prefix(2)
+            .map { ["id": $0.entry.id, "title": $0.entry.title, "where": $0.entry.breadcrumb] }
+        guard let data = try? JSONSerialization.data(withJSONObject: Array(found)) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    return json.flatMap { strdup($0) }
+}
+
+@_cdecl("stead_settings_free_v1")
+public func steadSettingsFree(_ json: UnsafeMutablePointer<CChar>?) {
+    free(json)
+}
+
 /// Closes the window, as when its profile goes away.
 @_cdecl("stead_settings_close_v1")
 public func steadSettingsClose() {
@@ -646,6 +669,14 @@ final class Store: ObservableObject {
     func show(_ target: String) {
         if target.hasPrefix("find:") {
             find = Find(text: String(target.dropFirst(5)))
+            return
+        }
+        // A setting the address bar found.
+        if target.hasPrefix("open:") {
+            let id = String(target.dropFirst(5))
+            if let entry = SettingsSearch.entries(state, experiments: experiments ?? []).first(where: { $0.id == id }) {
+                open(entry)
+            }
             return
         }
         let parts = target.split(separator: "/", maxSplits: 1).map(String.init)
