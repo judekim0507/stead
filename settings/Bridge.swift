@@ -380,6 +380,8 @@ final class Store: ObservableObject {
     }
     /// Counts deletions made elsewhere, like clearing browsing data.
     @Published var historyChanged = 0
+    /// Counts bookmark changes, so a shown folder asks for itself again.
+    @Published var bookmarksChanged = 0
 
     @Published var securityKey: SecurityKeyEvent?
     struct SecurityKeyEvent: Equatable {
@@ -505,6 +507,8 @@ final class Store: ObservableObject {
                 })
         case "history_changed":
             historyChanged += 1
+        case "bookmarks_changed":
+            bookmarksChanged += 1
         case "passwords_imported":
             if event["ok"] as? Bool ?? false {
                 let count = event["imported"] as? Int ?? 0

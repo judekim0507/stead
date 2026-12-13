@@ -121,6 +121,7 @@ STEAD_SECTION(Flags);
 STEAD_SECTION(History);
 STEAD_SECTION(Downloads);
 STEAD_SECTION(Profiles);
+STEAD_SECTION(Bookmarks);
 #undef STEAD_SECTION
 
 }  // namespace stead::settings

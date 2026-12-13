@@ -7,7 +7,7 @@ import AppKit
 import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
-    case general, appearance, search, privacy, history, downloads, sites, passwords, autofill, extensions, system, about
+    case general, appearance, search, privacy, history, bookmarks, downloads, sites, passwords, autofill, extensions, system, about
 
     var id: String { rawValue }
 
@@ -18,6 +18,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .search: "Search"
         case .privacy: "Privacy & Security"
         case .history: "History"
+        case .bookmarks: "Bookmarks"
         case .downloads: "Downloads"
         case .sites: "Websites"
         case .passwords: "Passwords"
@@ -44,6 +45,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .search: "magnifyingglass"
         case .privacy: "hand.raised.fill"
         case .history: "clock.arrow.circlepath"
+        case .bookmarks: "bookmark.fill"
         case .downloads: "arrow.down.circle.fill"
         case .sites: "globe"
         case .passwords: "key.fill"
@@ -76,6 +78,8 @@ enum Page: String, CaseIterable, Identifiable {
              "certificate transparency", "flags", "clear on exit", "old history"]
         case .history:
             ["history", "visited", "pages", "recent", "back", "forget"]
+        case .bookmarks:
+            ["bookmarks", "favorites", "saved pages", "folders", "bookmark manager"]
         case .downloads:
             ["downloads", "files", "saved", "finder", "progress", "pause", "resume"]
         case .sites:
@@ -109,7 +113,7 @@ enum Page: String, CaseIterable, Identifiable {
     static let groups: [(String?, [Page])] = [
         (nil, [.general, .appearance, .search]),
         ("Privacy & Security", [.privacy, .sites, .passwords, .autofill]),
-        ("Library", [.history, .downloads]),
+        ("Library", [.history, .bookmarks, .downloads]),
         ("Stead", [.extensions, .system, .about]),
     ]
 }
@@ -476,6 +480,7 @@ private struct Detail: View {
                 case .search: SearchPage()
                 case .privacy: PrivacyPage()
                 case .history: HistoryPage()
+                case .bookmarks: BookmarksPage()
                 case .downloads: DownloadsPage()
                 case .sites:
                     if let kind {
