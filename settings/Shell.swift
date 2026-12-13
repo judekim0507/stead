@@ -128,7 +128,11 @@ struct SettingsView: View {
 
     var body: some View {
         let searchText = query.trimmingCharacters(in: .whitespaces)
-        let results = SettingsSearch.search(searchText, in: SettingsSearch.entries(store.state))
+        let entries = SettingsSearch.entries(store.state)
+        let found = SettingsSearch.search(searchText, in: entries)
+        // Nothing for what was typed: try it spelt the way settings spell it.
+        let correction = found.isEmpty ? SettingsSearch.corrected(searchText) : nil
+        let results = correction.map { SettingsSearch.search($0, in: entries) } ?? found
         HStack(spacing: 0) {
             Sidebar(
                 query: $query, results: results, searching: $searching,
@@ -145,7 +149,9 @@ struct SettingsView: View {
                 if searchText.isEmpty {
                     Detail()
                 } else {
-                    SearchResults(query: searchText, results: results, selected: $selected, open: open)
+                    SearchResults(
+                        query: correction ?? searchText, corrected: correction != nil,
+                        results: results, selected: $selected, open: open)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

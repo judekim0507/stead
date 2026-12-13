@@ -28,7 +28,7 @@ struct SettingEntry: Identifiable, Hashable {
     var breadcrumb: String {
         if isPage { return "Page" }
         var parts = [page.title]
-        if let site, let kind = SiteKind.named(site) { parts.append(kind.title) }
+        if let site, let kind = SiteKind.named(site), kind.title != title { parts.append(kind.title) }
         if site == "handlers", section == nil { parts.append(HandlersPage.title) }
         if let section { parts.append(section) }
         return parts.joined(separator: " › ")
@@ -102,6 +102,7 @@ extension SettingEntry {
         e(.appearance, "Text size", section: "Pages", ["font size", "larger text", "bigger text"]),
         e(.appearance, "Smallest text", "Text never gets smaller than this.", section: "Pages", ["minimum font size", "tiny text"]),
         e(.appearance, "Zoomed Sites", section: "Zoomed Sites", ["per site zoom", "reset zoom"]),
+        e(.appearance, "New Tab", "What a new tab shows.", section: "New Tab", ["new tab page", "ntp", "start page", "homepage"]),
         e(.appearance, "Show shortcuts", section: "New Tab", ["new tab page", "most visited", "tiles", "speed dial", "ntp"]),
         e(.appearance, "Shortcuts", section: "New Tab", ["most visited", "custom links", "my shortcuts"]),
         e(.appearance, "Background", section: "New Tab", ["wallpaper", "new tab image", "picture", "customize"]),
@@ -140,7 +141,7 @@ extension SettingEntry {
         e(.privacy, "Require public certificate logs", section: "Security", ["certificate transparency", "ct"]),
         e(.privacy, "Spell out international addresses", section: "Security", ["punycode", "idn", "homograph", "phishing"]),
         e(.privacy, "Security keys", section: "Security", ["yubikey", "fido", "u2f", "webauthn", "pin", "fingerprints", "passkey"]),
-        e(.privacy, "Clear browsing data", section: "Browsing Data", ["delete history", "clear cache", "clear cookies", "erase", "wipe", "remove data"]),
+        e(.privacy, "Clear browsing data", section: "Browsing Data", ["clear history", "delete history", "clear cache", "clear cookies", "erase", "wipe", "remove data"]),
         e(.privacy, "Clear all browsing data when you quit", section: "Browsing Data", ["clear on exit", "forget everything", "delete on quit"]),
         e(.privacy, "Keep history older than three months", section: "Browsing Data", ["old history", "history retention", "expire history"]),
 
@@ -172,11 +173,8 @@ extension SettingEntry {
         e(.autofill, "Let sites check for saved cards", section: "Payment Methods", ["payment request", "can make payment"]),
 
         // Library
-        e(.history, "History", "The pages you’ve visited.", ["visited", "browsing history", "recent", "back"]),
-        e(.history, "Clear browsing data", ["delete history", "clear cache", "clear cookies"]),
-        e(.bookmarks, "Bookmarks", "Every bookmark, by folder.", ["favorites", "bookmark manager", "saved pages", "reading"]),
+        e(.history, "Clear browsing data", ["clear history", "delete history", "clear cache", "clear cookies"]),
         e(.bookmarks, "Export bookmarks", ["html", "backup", "save bookmarks"]),
-        e(.downloads, "Downloads", "Files you’ve downloaded.", ["files", "finder", "downloaded"]),
         e(.downloads, "Show downloads as they finish", ["download bubble", "download popup"]),
         e(.downloads, "Clear the list", ["clear downloads", "remove downloads"]),
 
@@ -249,7 +247,9 @@ enum SettingsSearch {
         var results: [Result] = []
         for entry in entries {
             // A setting beats the page that holds it, for the same words.
-            let score = Self.score(entry, query: query) - (entry.isPage ? 150 : 0)
+            // unless the page is what was typed.
+            var score = Self.score(entry, query: query)
+            if entry.isPage && score < 950 { score -= 150 }
             if score > 0 {
                 results.append(Result(entry: entry, score: score, term: term(entry, query: query)))
             }
@@ -272,6 +272,60 @@ enum SettingsSearch {
             let term = normalized(term)
             return term.contains(query) || words.allSatisfy { term.contains($0) }
         }
+    }
+
+    /// Every word a setting can be found by.
+    private static let vocabulary: Set<String> = Set(
+        SettingEntry.all.flatMap { entry in
+            ([entry.title] + entry.terms).flatMap { normalized($0).split(separator: " ").map(String.init) }
+        }.filter { $0.count > 2 })
+
+    /// The query with misspelt words swapped for the nearest word settings
+    /// use ("cokies" for "cookies"), or nil when nothing needed fixing.
+    static func corrected(_ query: String) -> String? {
+        let words = normalized(query).split(separator: " ").map(String.init)
+        var changed = false
+        let fixed = words.map { word -> String in
+            guard word.count > 3, !vocabulary.contains(word),
+                  !vocabulary.contains(where: { $0.hasPrefix(word) })
+            else { return word }
+            let limit = word.count > 6 ? 2 : 1
+            var best: String?
+            var bestDistance = limit + 1
+            for candidate in vocabulary.sorted() {
+                let d = distance(word, candidate, limit: limit)
+                if d < bestDistance {
+                    best = candidate
+                    bestDistance = d
+                }
+            }
+            guard let best else { return word }
+            changed = true
+            return best
+        }
+        return changed ? fixed.joined(separator: " ") : nil
+    }
+
+    /// Edit distance, giving up past `limit`.
+    private static func distance(_ a: String, _ b: String, limit: Int) -> Int {
+        let a = Array(a), b = Array(b)
+        if abs(a.count - b.count) > limit { return limit + 1 }
+        var row = Array(0...b.count)
+        for i in 1...a.count {
+            var previous = row[0]
+            row[0] = i
+            var best = row[0]
+            for j in 1...b.count {
+                let current = row[j]
+                row[j] = a[i - 1] == b[j - 1] ? previous : min(previous, row[j - 1], row[j]) + 1
+                // A swap of two letters counts once.
+                if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1] { row[j] = min(row[j], current) }
+                previous = current
+                best = min(best, row[j])
+            }
+            if best > limit { return limit + 1 }
+        }
+        return row[b.count]
     }
 
     private static func score(_ entry: SettingEntry, query: String) -> Int {

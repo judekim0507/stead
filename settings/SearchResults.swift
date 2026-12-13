@@ -10,6 +10,8 @@ import SwiftUI
 /// ↑ and ↓ move through them from the search field; Return opens one.
 struct SearchResults: View {
     let query: String
+    /// `query` is a fix for a misspelling, not what was typed.
+    var corrected = false
     let results: [SettingsSearch.Result]
     @Binding var selected: Int
     let open: (SettingEntry) -> Void
@@ -21,7 +23,11 @@ struct SearchResults: View {
                 Text("Search")
                     .font(.system(size: 15, weight: .bold))
                 Spacer()
-                if !results.isEmpty {
+                if corrected, !results.isEmpty {
+                    Text("Showing results for “\(query)”")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else if !results.isEmpty {
                     Text(results.count == 1 ? "1 result" : "\(results.count) results")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)

@@ -43,6 +43,9 @@ def normalized(text):
 def check():
     index = (root.parent / "SearchIndex.swift").read_text()
     known = {normalized(t) for t in re.findall(r'(?:e\(\.\w+, |title: )' + STR, index)}
+    # Pages are found by their own titles.
+    shell = (root.parent / "Shell.swift").read_text()
+    known |= {normalized(t) for t in re.findall(r'case \.\w+: ' + STR, shell)}
     missing = []
     for file, struct, title, detail in rows():
         # Only what a page shows; sheets and editors open from a row that is.
