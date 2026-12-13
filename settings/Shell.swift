@@ -96,7 +96,7 @@ enum Page: String, CaseIterable, Identifiable {
              "payment methods"]
         case .extensions:
             ["extensions", "add-ons", "web store", "ublock", "keyboard shortcuts", "developer mode",
-             "unpacked", "crx", "other sites", "off-store"]
+             "unpacked", "crx", "other sites", "off-store", "update", "updates"]
         case .system:
             ["hardware acceleration", "gpu", "proxy", "network", "background", "memory saver",
              "energy saver", "battery", "performance", "relaunch", "keep active", "reset",

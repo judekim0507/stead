@@ -20,11 +20,14 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/extensions/commands/command_service.h"
 #include "chrome/browser/extensions/error_console/error_console.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_util.h"
+#include "chrome/browser/extensions/updater/extension_updater.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
@@ -45,6 +48,7 @@
 #include "extensions/browser/ui_util.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/browser/unpacked_installer.h"
+#include "extensions/browser/updater/extension_downloader_types.h"
 #include "extensions/common/api/extension_action/action_info.h"
 #include "extensions/common/command.h"
 #include "extensions/common/extension.h"
@@ -154,6 +158,7 @@ class Extensions : public Section,
     out.Set("extensions", std::move(list));
     out.Set("developer_mode",
             prefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode));
+    out.Set("extensions_updating", updating_);
   }
 
   bool Set(std::string_view key, const base::Value& value) override {
@@ -199,6 +204,8 @@ class Extensions : public Section,
       }
     } else if (name == "extension_load") {
       LoadUnpacked(value, reply);
+    } else if (name == "extensions_update") {
+      UpdateNow(reply);
     } else if (name.starts_with("extension_")) {
       Edit(name, value, reply);
     } else {
@@ -511,6 +518,47 @@ class Extensions : public Section,
   base::ScopedObservation<extensions::ErrorConsole,
                           extensions::ErrorConsole::Observer>
       errors_observation_{this};
+  // Checking every extension for an update now, as Chromium's own Update
+  // button does, and installing what it finds at once.
+  void UpdateNow(base::DictValue& reply) {
+    extensions::ExtensionUpdater* updater =
+        extensions::ExtensionUpdater::Get(profile());
+    if (!updater || !updater->enabled()) {
+      Fail(reply, "Extensions can’t be updated here.");
+      return;
+    }
+    if (updating_) {
+      return;
+    }
+    updating_ = true;
+    changed().Run();
+    extensions::ExtensionUpdater::CheckParams params;
+    params.fetch_priority = extensions::DownloadFetchPriority::kForeground;
+    params.install_immediately = true;
+    const int check = ++checks_;
+    params.callback =
+        base::BindOnce(&Extensions::OnUpdated, weak_factory_.GetWeakPtr(), check);
+    updater->CheckNow(std::move(params));
+    // A server that never answers is retried for a long while; the window
+    // stops waiting after a minute.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&Extensions::OnUpdated, weak_factory_.GetWeakPtr(),
+                       check),
+        base::Minutes(1));
+  }
+
+  void OnUpdated(int check) {
+    if (!updating_ || check != checks_) {
+      return;
+    }
+    updating_ = false;
+    changed().Run();
+    emit().Run(base::DictValue().Set("event", "extensions_updated"));
+  }
+
+  bool updating_ = false;
+  int checks_ = 0;
   base::WeakPtrFactory<Extensions> weak_factory_{this};
 };
 

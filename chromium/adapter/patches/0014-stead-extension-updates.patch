@@ -1,0 +1,29 @@
+--- a/extensions/browser/updater/extension_downloader.cc
++++ b/extensions/browser/updater/extension_downloader.cc
+@@ -350,6 +350,13 @@
+     AddToFetches(fetches_preparing, std::move(task));
+   pending_tasks_.clear();
+ 
++  // Stead: extensions update from their own update URLs (ungoogled-chromium
++  // stopped here, so none ever did).
++  for (auto& fetch_list : fetches_preparing) {
++    for (auto& fetch : fetch_list.second) {
++      StartUpdateCheck(std::move(fetch));
++    }
++  }
+ }
+ 
+ void ExtensionDownloader::SetIdentityManager(
+--- a/extensions/browser/updater/safe_manifest_parser.cc
++++ b/extensions/browser/updater/safe_manifest_parser.cc
+@@ -29,7 +29,9 @@
+ 
+ constexpr char kExpectedGupdateProtocol[] = "2.0";
+ constexpr char kExpectedGupdateXmlns[] =
+-    "http://www.9oo91e.qjz9zk/update2/response";
++    // Stead: the real namespace, which update servers send. It names the
++    // format; nothing is fetched from it.
++    "http://www.google.com/update2/response";
+ 
+ // Helper function that reads in values for a single <app> tag. It returns a
+ // boolean indicating success or failure. On failure, it writes a error message

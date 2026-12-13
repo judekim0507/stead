@@ -135,6 +135,7 @@ struct Snapshot: Codable {
         var global: Bool
     }
     var developerMode = false
+    var extensionsUpdating = false
     struct Password: Codable, Identifiable, Hashable {
         var id: String
         var site: String
@@ -390,6 +391,8 @@ final class Store: ObservableObject {
     @Published var historyChanged = 0
     /// Counts bookmark changes, so a shown folder asks for itself again.
     @Published var bookmarksChanged = 0
+    /// When extensions were last checked for updates from this window.
+    @Published var extensionsChecked: Date?
     /// How the last bookmark export went.
     @Published var bookmarksExported: Exported?
     struct Exported: Equatable {
@@ -470,6 +473,8 @@ final class Store: ObservableObject {
             if let target = event["page"] as? String { show(target) }
         case "cleared":
             cleared += 1
+        case "extensions_updated":
+            extensionsChecked = Date()
         case "extension_load_failed":
             extensionError = event["error"] as? String ?? "The extension didn’t load."
         case "reset":

@@ -30,6 +30,18 @@ struct ExtensionsPage: View {
                     detail: "Add to Stead from the Chrome Web Store.",
                     button: "Open Web Store…"
                 ) { store.open("https://chromewebstore.google.com/category/extensions") }
+                LabeledContent {
+                    Button(store.state.extensionsUpdating ? "Checking…" : "Update Now") {
+                        store.command("extensions_update")
+                    }
+                    .disabled(store.state.extensionsUpdating)
+                } label: {
+                    Labelled(
+                        title: "Updates",
+                        detail: store.extensionsChecked != nil && !store.state.extensionsUpdating
+                            ? "Up to date. Stead also checks every few hours."
+                            : "Stead checks every few hours. Update Now installs what’s new at once.")
+                }
                 ActionRow(
                     title: "Keyboard shortcuts",
                     detail: "Keys that open or run an extension.",
