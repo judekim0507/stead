@@ -17,6 +17,7 @@
 #include "chrome/browser/ui/views/stead/stead_settings.h"
 #include "chrome/browser/ui/views/stead/stead_shell_library.h"
 #include "chrome/common/webui_url_constants.h"
+#include "components/crx_file/id_util.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
@@ -25,6 +26,7 @@
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/url_constants.h"
+#include "net/base/url_util.h"
 #include "url/gurl.h"
 
 namespace stead {
@@ -148,10 +150,29 @@ class NativeSettingsThrottle : public content::NavigationThrottle {
 
 }  // namespace
 
+// chrome://extensions, and chrome://extensions/?id=<id> for one extension's
+// details. Its other pages (shortcuts, errors) stay on the web.
+std::optional<std::string> NativeExtensionsPageFor(const GURL& url) {
+  if (!base::TrimString(url.path(), "/", base::TRIM_ALL).empty()) {
+    return std::nullopt;
+  }
+  std::string id;
+  if (net::GetValueForKeyInQuery(url, "id", &id) &&
+      crx_file::id_util::IdIsValid(id)) {
+    return "extensions/" + id;
+  }
+  return "extensions";
+}
+
 std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
-  if (!url.SchemeIs(content::kChromeUIScheme) ||
-      url.host() != chrome::kChromeUISettingsHost || !IsSteadShellRequested() ||
+  if (!url.SchemeIs(content::kChromeUIScheme) || !IsSteadShellRequested() ||
       NativeSettingsFailedToLoad()) {
+    return std::nullopt;
+  }
+  if (url.host() == chrome::kChromeUIExtensionsHost) {
+    return NativeExtensionsPageFor(url);
+  }
+  if (url.host() != chrome::kChromeUISettingsHost) {
     return std::nullopt;
   }
   std::string_view path = url.path();

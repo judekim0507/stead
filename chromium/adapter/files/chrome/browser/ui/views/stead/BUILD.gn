@@ -106,6 +106,7 @@ source_set("stead") {
     "//content/public/common",
     "//extensions/browser",
     "//extensions/common",
+    "//net",
     "//ui/base",
     "//skia",
     "//ui/gfx",

@@ -3,31 +3,52 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Extensions: what's installed, turning each on or off, and removing them.
+// Extensions: what's installed, turning each on or off, removing them, and
+// each one's details: site access, incognito, file access, permissions. With
+// developer mode on, unpacked extensions load and reload here too.
 
 #include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/files/file_path.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
+#include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
 #include "extensions/browser/extension_system.h"
+#include "extensions/browser/extension_util.h"
 #include "extensions/browser/management_policy.h"
+#include "extensions/browser/permissions/scripting_permissions_modifier.h"
+#include "extensions/browser/permissions_manager.h"
 #include "extensions/browser/ui_util.h"
 #include "extensions/browser/uninstall_reason.h"
+#include "extensions/browser/unpacked_installer.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_set.h"
 #include "extensions/common/icons/extension_icon_set.h"
 #include "extensions/common/manifest_handlers/description_info.h"
 #include "extensions/common/manifest_handlers/icons_handler.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
+#include "extensions/common/manifest_handlers/options_page_info.h"
+#include "extensions/common/permissions/permission_message.h"
+#include "extensions/common/permissions/permission_set.h"
+#include "extensions/common/permissions/permissions_data.h"
 
 namespace stead::settings {
 
@@ -43,6 +64,7 @@ class Extensions : public Section,
       : Section(profile, std::move(changed), std::move(emit)),
         registry_(ExtensionRegistry::Get(profile)) {
     observation_.Observe(registry_.get());
+    Watch({prefs::kExtensionsUIDeveloperMode});
   }
 
   // extensions::ExtensionRegistryObserver:
@@ -84,7 +106,8 @@ class Extensions : public Section,
       if (icon.empty()) {
         icon = icons.Get(64, ExtensionIconSet::Match::kSmaller);
       }
-      list.Append(
+      base::DictValue item = Details(*extension);
+      item.Merge(
           base::DictValue()
               .Set("id", extension->id())
               .Set("name", extension->name())
@@ -99,8 +122,19 @@ class Extensions : public Section,
               .Set("removable",
                    policy->UserMayModifySettings(extension, nullptr) &&
                        !policy->MustRemainInstalled(extension, nullptr)));
+      list.Append(std::move(item));
     }
     out.Set("extensions", std::move(list));
+    out.Set("developer_mode",
+            prefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode));
+  }
+
+  bool Set(std::string_view key, const base::Value& value) override {
+    if (key == "developer_mode" && value.is_bool()) {
+      prefs()->SetBoolean(prefs::kExtensionsUIDeveloperMode, value.GetBool());
+      return true;
+    }
+    return false;
   }
 
   bool Command(std::string_view name,
@@ -136,6 +170,10 @@ class Extensions : public Section,
         registrar->DisableExtension(
             *id, {extensions::disable_reason::DISABLE_USER_ACTION});
       }
+    } else if (name == "extension_load") {
+      LoadUnpacked(value, reply);
+    } else if (name.starts_with("extension_")) {
+      Edit(name, value, reply);
     } else {
       return false;
     }
@@ -143,6 +181,151 @@ class Extensions : public Section,
   }
 
  private:
+  base::DictValue Details(const Extension& extension) const {
+    auto* permissions = extensions::PermissionsManager::Get(profile());
+    std::string access = "none";
+    base::ListValue sites;
+    if (permissions->CanAffectExtension(extension)) {
+      if (permissions->HasWithheldHostPermissions(extension)) {
+        access = "click";
+        std::unique_ptr<extensions::PermissionSet> granted =
+            permissions->GetRuntimePermissionsFromPrefs(extension);
+        if (granted) {
+          for (const std::string& site :
+               granted->explicit_hosts().ToStringVector()) {
+            sites.Append(site);
+          }
+        }
+      } else {
+        access = "all";
+      }
+    }
+    base::ListValue messages;
+    for (const extensions::PermissionMessage& message :
+         extension.permissions_data()->GetPermissionMessages()) {
+      messages.Append(message.message());
+    }
+    const bool unpacked =
+        extensions::Manifest::IsUnpackedLocation(extension.location());
+    return base::DictValue()
+        .Set("site_access", access)
+        .Set("sites", std::move(sites))
+        .Set("permissions", std::move(messages))
+        .Set("incognito",
+             extensions::util::IsIncognitoEnabled(extension.id(), profile()))
+        .Set("can_incognito", extensions::util::CanBeIncognitoEnabled(&extension))
+        .Set("file_access",
+             extensions::util::AllowFileAccess(extension.id(), profile()))
+        .Set("wants_file_access", extension.wants_file_access())
+        .Set("options",
+             extensions::OptionsPageInfo::HasOptionsPage(&extension))
+        .Set("unpacked", unpacked)
+        .Set("path", unpacked ? extension.path().value() : std::string())
+        .Set("web_store",
+             extensions::ManifestURL::UpdatesFromGallery(&extension));
+  }
+
+  // extension_incognito / extension_file_access {id, on};
+  // extension_site_access {id, access: "all" | "click"};
+  // extension_site_remove {id, site}; extension_options and
+  // extension_reload take the id.
+  void Edit(std::string_view name,
+            const base::Value& value,
+            base::DictValue& reply) {
+    const std::string* id = value.is_string() ? &value.GetString()
+                            : value.is_dict() ? value.GetDict().FindString("id")
+                                              : nullptr;
+    const Extension* extension =
+        id ? registry_->GetInstalledExtension(*id) : nullptr;
+    if (!extension) {
+      Fail(reply, "That extension is gone.");
+      return;
+    }
+    const base::DictValue* dict = value.GetIfDict();
+    const std::optional<bool> on =
+        dict ? dict->FindBool("on") : std::optional<bool>();
+    auto* permissions = extensions::PermissionsManager::Get(profile());
+    if (name == "extension_options") {
+      BrowserWindowInterface* browser = LastBrowser();
+      if (!browser ||
+          !extensions::ExtensionTabUtil::OpenOptionsPage(extension, browser)) {
+        Fail(reply, "This extension has no options.");
+      }
+      return;
+    }
+    if (name == "extension_reload") {
+      extensions::ExtensionRegistrar::Get(profile())->ReloadExtension(*id);
+      return;
+    }
+    if (!Policy()->UserMayModifySettings(extension, nullptr)) {
+      Fail(reply, "Your organization manages this extension.");
+      return;
+    }
+    if (name == "extension_incognito" && on) {
+      extensions::util::SetIsIncognitoEnabled(*id, profile(), *on);
+    } else if (name == "extension_file_access" && on) {
+      extensions::util::SetAllowFileAccess(*id, profile(), *on);
+    } else if (name == "extension_site_access" && dict &&
+               permissions->CanAffectExtension(*extension)) {
+      const std::string* access = dict->FindString("access");
+      extensions::ScriptingPermissionsModifier(profile(), extension)
+          .SetWithholdHostPermissions(access && *access == "click");
+    } else if (name == "extension_site_remove" && dict &&
+               permissions->CanAffectExtension(*extension)) {
+      const std::string* site = dict->FindString("site");
+      URLPattern pattern(Extension::kValidHostPermissionSchemes);
+      if (!site ||
+          pattern.Parse(*site) != URLPattern::ParseResult::kSuccess) {
+        Fail(reply, "That site is gone.");
+        return;
+      }
+      extensions::ScriptingPermissionsModifier(profile(), extension)
+          .RemoveHostPermissions(pattern, base::DoNothing());
+    } else {
+      Fail(reply, "Stead doesn’t know that.");
+      return;
+    }
+    changed().Run();
+  }
+
+  void LoadUnpacked(const base::Value& value, base::DictValue& reply) {
+    if (!prefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode)) {
+      Fail(reply, "Turn on developer mode first.");
+      return;
+    }
+    if (!value.is_string() || value.GetString().empty()) {
+      Fail(reply, "Choose the extension’s folder.");
+      return;
+    }
+    scoped_refptr<extensions::UnpackedInstaller> installer =
+        extensions::UnpackedInstaller::Create(profile());
+    installer->set_be_noisy_on_failure(false);
+    installer->set_completion_callback(base::BindOnce(
+        [](base::WeakPtr<Extensions> self, const Extension* extension,
+           const base::FilePath&, const std::u16string& error) {
+          if (self && !error.empty()) {
+            self->emit().Run(base::DictValue()
+                                 .Set("event", "extension_load_failed")
+                                 .Set("error", error));
+          }
+        },
+        weak_factory_.GetWeakPtr()));
+    installer->Load(base::FilePath(value.GetString()));
+  }
+
+  BrowserWindowInterface* LastBrowser() const {
+    BrowserWindowInterface* found = nullptr;
+    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+        [&](BrowserWindowInterface* browser) {
+          if (!found && browser->GetProfile() == profile() &&
+              browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
+            found = browser;
+          }
+          return !found;
+        });
+    return found;
+  }
+
   extensions::ManagementPolicy* Policy() const {
     return extensions::ExtensionSystem::Get(profile())->management_policy();
   }
@@ -151,6 +334,7 @@ class Extensions : public Section,
   base::ScopedObservation<ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>
       observation_{this};
+  base::WeakPtrFactory<Extensions> weak_factory_{this};
 };
 
 }  // namespace

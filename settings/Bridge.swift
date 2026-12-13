@@ -82,7 +82,19 @@ struct Snapshot: Codable {
         var icon: String
         var enabled: Bool
         var removable: Bool
+        var siteAccess = "none"
+        var sites: [String] = []
+        var permissions: [String] = []
+        var incognito = false
+        var canIncognito = false
+        var fileAccess = false
+        var wantsFileAccess = false
+        var options = false
+        var unpacked = false
+        var path = ""
+        var webStore = false
     }
+    var developerMode = false
     struct Password: Codable, Identifiable, Hashable {
         var id: String
         var site: String
@@ -235,6 +247,8 @@ final class Store: ObservableObject {
     @Published var imported: Bool?
     /// Bumped each time settings are reset to their defaults.
     @Published var resets = 0
+    /// Why the last unpacked extension didn't load.
+    @Published var extensionError: String?
 
     var send: (String) -> Void = { _ in }
     private var nextRequest = 1
@@ -276,6 +290,8 @@ final class Store: ObservableObject {
             if let target = event["page"] as? String { show(target) }
         case "cleared":
             cleared += 1
+        case "extension_load_failed":
+            extensionError = event["error"] as? String ?? "The extension didn’t load."
         case "reset":
             resets += 1
         case "imported":
