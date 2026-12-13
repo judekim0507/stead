@@ -14,7 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/task/thread_pool.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
@@ -24,7 +27,10 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
 #include "components/keyed_service/core/service_access_type.h"
+#include "components/password_manager/core/browser/export/password_csv_writer.h"
 #include "components/password_manager/core/browser/form_parsing/form_data_parser.h"
+#include "components/password_manager/core/browser/import/import_results.h"
+#include "components/password_manager/core/browser/import/password_importer.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
 #include "components/password_manager/core/browser/password_string.h"
@@ -126,6 +132,10 @@ class Passwords : public Section, public SavedPasswordsPresenter::Observer {
       if (std::optional<CredentialUIEntry> credential = FindSaved(value)) {
         presenter_->RemoveCredential(*credential);
       }
+    } else if (name == "passwords_export" && value.is_string()) {
+      Export(base::FilePath(value.GetString()), reply);
+    } else if (name == "passwords_import" && value.is_string()) {
+      Import(base::FilePath(value.GetString()), reply);
     } else if (name == "never_saved_remove") {
       if (std::optional<CredentialUIEntry> site = FindBlocked(value)) {
         presenter_->RemoveCredential(*site);
@@ -165,6 +175,91 @@ class Passwords : public Section, public SavedPasswordsPresenter::Observer {
     observation_.Observe(presenter_.get());
     presenter_->Init(base::BindOnce(&Passwords::OnReady,
                                     weak_factory_.GetWeakPtr()));
+  }
+
+  // Every saved password, in the CSV Chrome and other browsers read. The
+  // window asked for Touch ID first; the file is readable only by its owner.
+  void Export(const base::FilePath& path, base::DictValue& reply) {
+    if (!ready_ || !path.IsAbsolute()) {
+      Fail(reply, "Passwords are still loading.");
+      return;
+    }
+    std::string csv = password_manager::PasswordCSVWriter::SerializePasswords(
+        presenter_->GetSavedPasswords());
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+        base::BindOnce(
+            [](const base::FilePath& path, const std::string& csv) {
+              return base::WriteFile(path, csv) &&
+                     base::SetPosixFilePermissions(
+                         path, base::FILE_PERMISSION_READ_BY_USER |
+                                   base::FILE_PERMISSION_WRITE_BY_USER);
+            },
+            path, std::move(csv)),
+        base::BindOnce(&Passwords::Exported, weak_factory_.GetWeakPtr()));
+  }
+
+  void Exported(bool ok) {
+    emit().Run(base::DictValue()
+                   .Set("event", "passwords_exported")
+                   .Set("ok", ok)
+                   .Set("error", ok ? "" : "Stead couldn’t write the file."));
+  }
+
+  // A CSV of passwords, as Chrome, Safari and other password managers export
+  // them. Passwords already saved for a site and username stay as they are.
+  void Import(const base::FilePath& path, base::DictValue& reply) {
+    if (!ready_ || !path.IsAbsolute()) {
+      Fail(reply, "Passwords are still loading.");
+      return;
+    }
+    if (importer_ &&
+        importer_->IsState(password_manager::PasswordImporter::kInProgress)) {
+      Fail(reply, "Stead is already importing passwords.");
+      return;
+    }
+    importer_ =
+        std::make_unique<password_manager::PasswordImporter>(*presenter_);
+    importer_->Import(
+        path, password_manager::PasswordForm::Store::kProfileStore,
+        base::BindOnce(&Passwords::Imported, weak_factory_.GetWeakPtr()));
+  }
+
+  void Imported(const password_manager::ImportResults& results) {
+    using Results = password_manager::ImportResults;
+    if (results.status == Results::CONFLICTS) {
+      // Keep what's saved: replace none of the conflicting passwords.
+      importer_->ContinueImport(
+          {}, base::BindOnce(&Passwords::Imported, weak_factory_.GetWeakPtr()));
+      return;
+    }
+    std::string error;
+    switch (results.status) {
+      case Results::SUCCESS:
+        break;
+      case Results::BAD_FORMAT:
+        error = "That file isn’t a passwords CSV.";
+        break;
+      case Results::MAX_FILE_SIZE:
+        error = "That file is too big.";
+        break;
+      case Results::NUM_PASSWORDS_EXCEEDED:
+        error = "That file has too many passwords.";
+        break;
+      case Results::IO_ERROR:
+        error = "Stead couldn’t read the file.";
+        break;
+      default:
+        error = "The import didn’t work.";
+        break;
+    }
+    emit().Run(base::DictValue()
+                   .Set("event", "passwords_imported")
+                   .Set("ok", error.empty())
+                   .Set("error", error)
+                   .Set("imported", static_cast<int>(results.number_imported))
+                   .Set("skipped",
+                        static_cast<int>(results.displayed_entries.size())));
   }
 
   void OnReady() {
@@ -262,6 +357,7 @@ class Passwords : public Section, public SavedPasswordsPresenter::Observer {
   }
 
   std::unique_ptr<SavedPasswordsPresenter> presenter_;
+  std::unique_ptr<password_manager::PasswordImporter> importer_;
   base::ScopedObservation<SavedPasswordsPresenter,
                           SavedPasswordsPresenter::Observer>
       observation_{this};

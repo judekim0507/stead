@@ -6,6 +6,7 @@
 import AppKit
 import LocalAuthentication
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PasswordsPage: View {
     @EnvironmentObject var store: Store
@@ -54,6 +55,20 @@ struct PasswordsPage: View {
             } footer: {
                 Footer("Stead asks for Touch ID or your Mac’s password before it shows one.")
             }
+            Section(header: Header("Move Passwords")) {
+                ActionRow(
+                    title: "Import passwords",
+                    detail: "From a CSV file, as Chrome, Safari and password managers export them.",
+                    button: "Import…"
+                ) { importPasswords() }
+                .disabled(!store.state.passwordsReady)
+                ActionRow(
+                    title: "Export passwords",
+                    detail: "To a CSV file other browsers can import. Anyone who opens it can read them.",
+                    button: "Export…"
+                ) { exportPasswords() }
+                .disabled(!store.state.passwordsReady || store.state.passwords.isEmpty)
+            }
             Section(header: Header("Options")) {
                 ToggleRow(title: "Offer to save passwords", path: \.savePasswords, key: "save_passwords")
                 ToggleRow(
@@ -89,6 +104,58 @@ struct PasswordsPage: View {
         }
         .sheet(isPresented: $adding) {
             PasswordEditor(original: nil, secret: nil) { adding = false }
+        }
+        .onChange(of: store.passwordsMessage) { _, message in
+            guard let message else { return }
+            store.passwordsMessage = nil
+            let alert = NSAlert()
+            alert.messageText = message.title
+            alert.informativeText = message.detail
+            if let window = SettingsWindow.shared.current {
+                alert.beginSheetModal(for: window)
+            } else {
+                alert.runModal()
+            }
+        }
+    }
+
+    private func importPasswords() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.prompt = "Import"
+        panel.message = "Choose a CSV of passwords."
+        present(panel) { url in
+            let reply = store.request("passwords_import", url.path)
+            if !reply.ok {
+                store.passwordsMessage = .init(title: "Passwords weren’t imported", detail: reply.error ?? "")
+            }
+        }
+    }
+
+    private func exportPasswords() {
+        Vault.unlock("export your passwords") {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.commaSeparatedText]
+            panel.nameFieldStringValue = "Stead Passwords.csv"
+            panel.prompt = "Export"
+            present(panel) { url in
+                let reply = store.request("passwords_export", url.path)
+                if !reply.ok {
+                    store.passwordsMessage = .init(title: "Passwords weren’t exported", detail: reply.error ?? "")
+                }
+            }
+        }
+    }
+
+    private func present(_ panel: NSSavePanel, then done: @escaping (URL) -> Void) {
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            done(url)
+        }
+        if let window = SettingsWindow.shared.current {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
         }
     }
 }

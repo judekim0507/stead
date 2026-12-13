@@ -292,6 +292,12 @@ final class Store: ObservableObject {
     @Published var imported: Bool?
     /// Bumped each time settings are reset to their defaults.
     @Published var resets = 0
+    /// What the last password import or export came to, to tell the person.
+    @Published var passwordsMessage: PasswordsMessage?
+    struct PasswordsMessage: Equatable {
+        var title: String
+        var detail: String
+    }
     /// Why the last unpacked extension didn't load.
     @Published var extensionError: String?
 
@@ -341,6 +347,31 @@ final class Store: ObservableObject {
             resets += 1
         case "imported":
             imported = event["ok"] as? Bool ?? false
+        case "passwords_exported":
+            let ok = event["ok"] as? Bool ?? false
+            passwordsMessage = ok
+                ? PasswordsMessage(
+                    title: "Passwords exported",
+                    detail: "Anyone who can open the file can read them. Delete it once you’ve imported them elsewhere.")
+                : PasswordsMessage(
+                    title: "Passwords weren’t exported",
+                    detail: event["error"] as? String ?? "")
+        case "passwords_imported":
+            if event["ok"] as? Bool ?? false {
+                let count = event["imported"] as? Int ?? 0
+                let skipped = event["skipped"] as? Int ?? 0
+                var detail = count == 1 ? "1 password came over." : "\(count) passwords came over."
+                if skipped > 0 {
+                    detail += skipped == 1
+                        ? " 1 was already saved or couldn’t be read."
+                        : " \(skipped) were already saved or couldn’t be read."
+                }
+                passwordsMessage = PasswordsMessage(title: "Passwords imported", detail: detail)
+            } else {
+                passwordsMessage = PasswordsMessage(
+                    title: "Passwords weren’t imported",
+                    detail: event["error"] as? String ?? "")
+            }
         default:
             break
         }
