@@ -43,6 +43,7 @@ constexpr auto kSites = base::MakeFixedFlatMap<std::string_view,
     {"backgroundSync", "background_sync"},
     {"bluetoothDevices", "bluetooth"},
     {"camera", "camera"},
+    {"capturedSurfaceControl", "surface_control"},
     {"clipboard", "clipboard"},
     {"federatedIdentityApi", "sign_in"},
     {"automaticFullScreen", "auto_fullscreen"},
@@ -72,6 +73,7 @@ constexpr auto kSites = base::MakeFixedFlatMap<std::string_view,
     {"v8", "v8_optimizer"},
     {"vr", "vr"},
     {"webAppInstallation", "web_apps"},
+    {"webAppInstallations", "web_apps"},
     {"webPrinting", "web_printing"},
     {"windowManagement", "window_management"},
 });
@@ -81,10 +83,12 @@ constexpr auto kPages = base::MakeFixedFlatMap<std::string_view,
                                                std::string_view>({
     {"", "general"},
     {"accessibility", "appearance"},
+    {"account", "general"},
     {"addresses", "autofill"},
     {"adPrivacy", "privacy"},
     {"appearance", "appearance"},
     {"autofill", "autofill"},
+    {"captions", "appearance"},
     {"clearBrowserData", "privacy/clear"},
     {"contactInfo", "autofill"},
     {"content", "sites"},
@@ -92,8 +96,12 @@ constexpr auto kPages = base::MakeFixedFlatMap<std::string_view,
     {"cookies", "privacy"},
     {"defaultBrowser", "general"},
     {"downloads", "general"},
+    {"editDictionary", "general"},
+    {"enhancedAutofill", "autofill"},
     {"fonts", "appearance"},
+    {"googleServices", "privacy"},
     {"help", "about"},
+    {"identityDocs", "autofill"},
     {"importData", "general/import"},
     {"languages", "general"},
     {"manageProfile", "general"},
@@ -110,7 +118,11 @@ constexpr auto kPages = base::MakeFixedFlatMap<std::string_view,
     {"search", "search"},
     {"searchEngines", "search"},
     {"security", "privacy"},
+    {"shopping", "autofill"},
+    {"signOut", "general"},
+    {"syncSetup", "general"},
     {"system", "system"},
+    {"travel", "autofill"},
 });
 
 class NativeSettingsThrottle : public content::NavigationThrottle {
@@ -160,8 +172,8 @@ class NativeSettingsThrottle : public content::NavigationThrottle {
 
 }  // namespace
 
-// chrome://extensions, chrome://extensions/?id=<id> for one extension's
-// details, and its shortcuts. Its other pages (errors) stay on the web.
+// chrome://extensions, chrome://extensions/?id=<id> (or ?errors=<id>) for one
+// extension's details, and its shortcuts.
 std::optional<std::string> NativeExtensionsPageFor(const GURL& url) {
   const std::string_view path =
       base::TrimString(url.path(), "/", base::TRIM_ALL);
@@ -171,8 +183,10 @@ std::optional<std::string> NativeExtensionsPageFor(const GURL& url) {
   if (!path.empty()) {
     return std::nullopt;
   }
+  // Its errors show with its details.
   std::string id;
-  if (net::GetValueForKeyInQuery(url, "id", &id) &&
+  if ((net::GetValueForKeyInQuery(url, "id", &id) ||
+       net::GetValueForKeyInQuery(url, "errors", &id)) &&
       crx_file::id_util::IdIsValid(id)) {
     return "extensions/" + id;
   }

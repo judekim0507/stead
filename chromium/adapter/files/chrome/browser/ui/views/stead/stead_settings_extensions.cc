@@ -5,9 +5,11 @@
 
 // Extensions: what's installed, turning each on or off, removing them, and
 // each one's details: site access, incognito, file access, permissions. With
-// developer mode on, unpacked extensions load and reload here too.
+// developer mode on, unpacked extensions load and reload here too, and each
+// one's errors show with its details.
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,6 +22,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/extensions/commands/command_service.h"
+#include "chrome/browser/extensions/error_console/error_console.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/profiles/profile.h"
@@ -29,6 +32,8 @@
 #include "components/prefs/pref_service.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
 #include "extensions/browser/disable_reason.h"
+#include "extensions/browser/error_map.h"
+#include "extensions/browser/extension_error.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
@@ -63,13 +68,30 @@ using extensions::Extension;
 using extensions::ExtensionRegistry;
 
 class Extensions : public Section,
-                   public extensions::ExtensionRegistryObserver {
+                   public extensions::ExtensionRegistryObserver,
+                   public extensions::ErrorConsole::Observer {
  public:
   Extensions(Profile* profile, base::RepeatingClosure changed, Emit emit)
       : Section(profile, std::move(changed), std::move(emit)),
-        registry_(ExtensionRegistry::Get(profile)) {
+        registry_(ExtensionRegistry::Get(profile)),
+        errors_(extensions::ErrorConsole::Get(profile)) {
     observation_.Observe(registry_.get());
+    if (errors_) {
+      errors_observation_.Observe(errors_.get());
+    }
     Watch({prefs::kExtensionsUIDeveloperMode});
+  }
+
+  // extensions::ErrorConsole::Observer:
+  void OnErrorAdded(const extensions::ExtensionError*) override {
+    changed().Run();
+  }
+  void OnErrorsRemoved(const std::set<std::string>&) override {
+    changed().Run();
+  }
+  void OnErrorConsoleDestroyed() override {
+    errors_observation_.Reset();
+    errors_ = nullptr;
   }
 
   // extensions::ExtensionRegistryObserver:
@@ -214,6 +236,7 @@ class Extensions : public Section,
         extensions::Manifest::IsUnpackedLocation(extension.location());
     return base::DictValue()
         .Set("commands", Commands(extension.id()))
+        .Set("errors", Errors(extension.id()))
         .Set("site_access", access)
         .Set("sites", std::move(sites))
         .Set("permissions", std::move(messages))
@@ -233,6 +256,56 @@ class Extensions : public Section,
 
   // Its keyboard shortcuts, as chrome://extensions/shortcuts lists them:
   // opening its action first, then its named commands.
+  // What the error console caught, newest first: manifest problems always,
+  // and with developer mode on, what its pages and workers logged.
+  base::ListValue Errors(const extensions::ExtensionId& id) const {
+    base::ListValue list;
+    if (!errors_) {
+      return list;
+    }
+    const extensions::ErrorList& errors = errors_->GetErrorsForExtension(id);
+    for (auto it = errors.rbegin(); it != errors.rend() && list.size() < 50;
+         ++it) {
+      const extensions::ExtensionError& error = **it;
+      const char* level = error.level() >= logging::LOGGING_ERROR ? "error"
+                          : error.level() == logging::LOGGING_WARNING
+                              ? "warning"
+                              : "info";
+      base::DictValue item =
+          base::DictValue()
+              .Set("id", error.id())
+              .Set("level", level)
+              .Set("message", base::UTF16ToUTF8(error.message()))
+              .Set("source", base::UTF16ToUTF8(error.source()))
+              .Set("count", static_cast<int>(error.occurrences()));
+      base::ListValue stack;
+      if (error.type() == extensions::ExtensionError::Type::kRuntimeError) {
+        const auto& runtime =
+            static_cast<const extensions::RuntimeError&>(error);
+        item.Set("context", runtime.context_url().spec());
+        for (const extensions::StackFrame& frame : runtime.stack_trace()) {
+          stack.Append(
+              base::DictValue()
+                  .Set("function", base::UTF16ToUTF8(frame.function))
+                  .Set("source", base::UTF16ToUTF8(frame.source))
+                  .Set("line", static_cast<int>(frame.line_number))
+                  .Set("column", static_cast<int>(frame.column_number)));
+        }
+      } else if (error.type() ==
+                 extensions::ExtensionError::Type::kManifestError) {
+        const auto& manifest =
+            static_cast<const extensions::ManifestError&>(error);
+        item.Set("context", manifest.manifest_key());
+      }
+      if (!item.FindString("context")) {
+        item.Set("context", std::string());
+      }
+      item.Set("stack", std::move(stack));
+      list.Append(std::move(item));
+    }
+    return list;
+  }
+
   base::ListValue Commands(const extensions::ExtensionId& id) const {
     auto* service = extensions::CommandService::Get(profile());
     base::ListValue out;
@@ -309,6 +382,19 @@ class Extensions : public Section,
     }
     if (name == "extension_reload") {
       extensions::ExtensionRegistrar::Get(profile())->ReloadExtension(*id);
+      return;
+    }
+    // extension_errors_clear {id, error?}: one error, or all of them.
+    if (name == "extension_errors_clear") {
+      if (!errors_) {
+        return;
+      }
+      const std::optional<int> error =
+          dict ? dict->FindInt("error") : std::optional<int>();
+      errors_->RemoveErrors(
+          error ? extensions::ErrorMap::Filter::ErrorsForExtensionWithIds(
+                      *id, {*error})
+                : extensions::ErrorMap::Filter::ErrorsForExtension(*id));
       return;
     }
     // {id, name, keys}: "Command+Shift+Y" as Chromium spells it, or "" for
@@ -421,6 +507,10 @@ class Extensions : public Section,
   base::ScopedObservation<ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>
       observation_{this};
+  raw_ptr<extensions::ErrorConsole> errors_;
+  base::ScopedObservation<extensions::ErrorConsole,
+                          extensions::ErrorConsole::Observer>
+      errors_observation_{this};
   base::WeakPtrFactory<Extensions> weak_factory_{this};
 };
 

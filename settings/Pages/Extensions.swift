@@ -123,6 +123,13 @@ private struct ExtensionRow: View {
                             Text(item.version)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
+                            if !item.errors.isEmpty {
+                                Label("\(item.errors.count)", systemImage: "exclamationmark.triangle.fill")
+                                    .labelStyle(.titleAndIcon)
+                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(item.errors.contains { $0.level == "error" } ? .red : .orange)
+                                    .help(item.errors.count == 1 ? "1 error" : "\(item.errors.count) errors")
+                            }
                             if item.unpacked {
                                 Text("Unpacked")
                                     .font(.system(size: 10, weight: .medium))
@@ -257,6 +264,23 @@ private struct ExtensionDetail: View {
                             }
                         } header: {
                             Header("Keyboard Shortcuts")
+                        }
+                    }
+                    if !item.errors.isEmpty {
+                        Section {
+                            ForEach(item.errors, id: \.id) { error in
+                                ErrorRow(id: id, error: error)
+                            }
+                        } header: {
+                            HStack {
+                                Header("Errors")
+                                Spacer()
+                                Button("Clear All") {
+                                    store.command("extension_errors_clear", ["id": id])
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 11))
+                            }
                         }
                     }
                     Section {
@@ -543,5 +567,101 @@ private struct ShortcutRecorder: View {
             return nil
         }
         return parts.joined(separator: "+")
+    }
+}
+
+/// One error the extension hit: what it said and where, with the calls that
+/// led there a click away.
+private struct ErrorRow: View {
+    @EnvironmentObject var store: Store
+    let id: String
+    let error: Snapshot.ExtensionError
+    @State private var expanded = false
+
+    private var symbol: (String, Color) {
+        switch error.level {
+        case "error": ("xmark.octagon.fill", .red)
+        case "warning": ("exclamationmark.triangle.fill", .orange)
+        default: ("info.circle.fill", .secondary)
+        }
+    }
+
+    /// "background.js:12", or the manifest for its problems.
+    private var place: String {
+        if let top = error.stack.first, !top.source.isEmpty {
+            return "\(Self.file(top.source)):\(top.line)"
+        }
+        return Self.file(error.source)
+    }
+
+    static func file(_ source: String) -> String {
+        guard let url = URL(string: source), url.scheme != nil else { return source }
+        let path = url.path
+        return path.isEmpty || path == "/" ? source : String(path.drop(while: { $0 == "/" }))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: symbol.0)
+                    .foregroundStyle(symbol.1)
+                    .font(.system(size: 12))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(error.message)
+                        .font(.system(size: 12))
+                        .lineLimit(expanded ? nil : 3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        Text(place)
+                            .font(.system(size: 11).monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if error.count > 1 {
+                            Text("×\(error.count)")
+                                .font(.system(size: 11).monospacedDigit())
+                        }
+                    }
+                    .foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: 4)
+                if !error.stack.isEmpty {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(expanded ? "Hide the calls" : "Show the calls that led here")
+                    .accessibilityLabel(expanded ? "Hide stack trace" : "Show stack trace")
+                }
+                RemoveButton(help: "Clear this error") {
+                    store.command("extension_errors_clear", ["id": id, "error": error.id])
+                }
+            }
+            if expanded {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(error.stack.enumerated()), id: \.offset) { _, frame in
+                        HStack(spacing: 6) {
+                            Text(frame.function.isEmpty ? "(anonymous)" : frame.function)
+                                .foregroundStyle(.secondary)
+                            Text("\(Self.file(frame.source)):\(frame.line):\(frame.column)")
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+                .font(.system(size: 11).monospaced())
+                .textSelection(.enabled)
+                .padding(.leading, 22)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

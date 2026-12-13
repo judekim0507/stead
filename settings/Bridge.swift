@@ -97,6 +97,25 @@ struct Snapshot: Codable {
         var path = ""
         var webStore = false
         var commands: [ExtensionCommand] = []
+        var errors: [ExtensionError] = []
+    }
+    /// One thing the extension's error console caught.
+    struct ExtensionError: Codable, Hashable {
+        var id: Int
+        /// "error", "warning" or "info".
+        var level: String
+        var message: String
+        var source: String
+        /// The page it happened on, or the manifest key at fault.
+        var context: String
+        var count: Int
+        var stack: [StackFrame]
+    }
+    struct StackFrame: Codable, Hashable {
+        var function: String
+        var source: String
+        var line: Int
+        var column: Int
     }
     struct ExtensionCommand: Codable, Hashable {
         var name: String

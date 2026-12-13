@@ -92,6 +92,11 @@ struct AppearancePage: View {
                     detail: "Tab stops on links as well as fields. Option-Tab does the other.",
                     path: \.tabsToLinks, key: "tabs_to_links")
                 ActionRow(
+                    title: "Captions",
+                    detail: "Videos show captions in the style you pick for your Mac.",
+                    button: "Open…"
+                ) { openSystem("x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Captioning") }
+                ActionRow(
                     title: "More accessibility settings",
                     detail: "Zoom, contrast and VoiceOver work in Stead as in every Mac app.",
                     button: "Open…"
