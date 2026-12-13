@@ -57,11 +57,9 @@ const BAR_PAD: f32 = 8.;
 const SUGGESTION_HEIGHT: f32 = 38.;
 /// Between rows, so neighbouring highlights never touch.
 const SUGGESTION_GAP: f32 = 2.;
-/// The site badge's height, and how long its stamp plays.
+/// The site chip's height, and how long the glow's flare plays.
 const BADGE_HEIGHT: f32 = 26.;
 const STAMP_SECS: f32 = 0.9;
-/// The badge falls for this long before it lands.
-const STAMP_DROP: f32 = 0.11;
 /// Opening eases in; closing gets out of the way faster.
 const BAR_OPEN_OMEGA: f32 = 26.;
 const BAR_CLOSE_OMEGA: f32 = 40.;
@@ -231,7 +229,6 @@ impl Favicon {
 #[derive(Clone)]
 struct SiteBadge {
     name: SharedString,
-    icon: Option<Favicon>,
     /// Its favicon's colour: hue, saturation, lightness. None for a grey one.
     accent: Option<(f32, f32, f32)>,
 }
@@ -241,7 +238,6 @@ impl SiteBadge {
     fn live(site: crate::engine::Site) -> Self {
         Self {
             name: site.name.into(),
-            icon: site.favicon.map(Favicon::Live),
             accent: site.accent.map(hsl),
         }
     }
@@ -255,10 +251,17 @@ impl SiteBadge {
         }
     }
 
-    /// The badge's width at full size: favicon, name, padding.
+    /// The chip's width: its name and padding.
     fn width(&self, window: &Window) -> f32 {
-        let icon = if self.icon.is_some() { 14. + 6. } else { 0. };
-        (8. + icon + text_width(window, &self.name, 13., FontWeight::SEMIBOLD) + 10.).ceil()
+        (20. + text_width(window, &self.name, 13., FontWeight::SEMIBOLD)).ceil()
+    }
+
+    /// The chip's solid fill: the site's colour, dark enough for white text.
+    fn fill(&self) -> Hsla {
+        match self.accent {
+            Some((h, s, l)) => hsla(h, s, l.clamp(0.36, 0.5), 1.),
+            None => hsla(0., 0., 0.32, 1.),
+        }
     }
 
     /// "Search YouTube" and its Tab key, on the field's right.
@@ -267,9 +270,7 @@ impl SiteBadge {
     }
 
     fn hint_width(&self, window: &Window) -> f32 {
-        let icon = if self.icon.is_some() { 14. + 6. } else { 0. };
-        (icon
-            + text_width(window, &self.hint_text(), 13., FontWeight::NORMAL)
+        (text_width(window, &self.hint_text(), 13., FontWeight::NORMAL)
             + 8.
             + text_width(window, "tab", 11., FontWeight::MEDIUM)
             + 12.)
@@ -736,11 +737,10 @@ impl Browser {
             self.bar_inset = omnibox.inset.max(0.);
             match omnibox.site.map(SiteBadge::live) {
                 Some(site) => {
-                    // Tabbed in: the badge stamps down.
+                    // Tabbed in: the chip fades in and the glow flares.
                     if !self.site_on {
                         self.site_on = true;
                         self.site_stamp = Some(Instant::now());
-                        self.site_t.snap(1.);
                     }
                     self.site = Some(site);
                 }
@@ -2868,20 +2868,16 @@ impl Browser {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Tabbing into a site, its badge falls and lands with a small squash;
-        // the bar gives a little under it, and a glow in the site's colour
-        // flares and rings out from it, then settles to a faint tint.
-        let stamp = self
+        // Tabbing into a site, its chip fades in and a glow in the site's
+        // colour swells behind the bar, then settles to a faint one.
+        let flare = self
             .site_stamp
             .filter(|_| self.site_on)
-            .map(|at| at.elapsed().as_secs_f32());
-        let landed = stamp.map_or(f32::INFINITY, |s| s - STAMP_DROP);
-        let impact = if landed.is_finite() { pulse(landed, 0.08) } else { 0. };
-        let thump = if landed.is_finite() { 1. - 0.008 * pulse(landed, 0.05) } else { 1. };
+            .map_or(0., |at| pulse(at.elapsed().as_secs_f32(), 0.14));
         let site_t = self.site_t.value.clamp(0., 1.);
         let site = self.site.as_ref().filter(|_| site_t > 0.001);
 
-        let scale = lerp(0.96, 1., open) * thump;
+        let scale = lerp(0.96, 1., open);
         let (x, y) = (f32::from(bar.origin.x), f32::from(bar.origin.y));
         let (w, h) = (f32::from(bar.size.width), f32::from(bar.size.height));
         // Scaled about the text row's middle, where the eye already is.
@@ -2900,12 +2896,8 @@ impl Browser {
         let editing = self.editing;
         let has_rows = !self.suggestions.is_empty();
 
-        // The pane's edge and glow take the site's colour while it is searched.
+        // The glow behind the pane takes the site's colour while it is searched.
         let coloured = site.is_some_and(|site| site.accent.is_some());
-        let border = match site {
-            Some(site) if coloured => site.tint(0.6, (0.1 + 0.22 * site_t + 0.5 * impact).min(0.9)),
-            _ => white(0.1 + 0.15 * impact),
-        };
         let mut shadows = vec![
             BoxShadow::new(px(0.), px(24.), black(0.34)).blur_radius(px(64.)),
             BoxShadow::new(px(0.), px(4.), black(0.16)).blur_radius(px(12.)),
@@ -2916,73 +2908,34 @@ impl Browser {
                 BoxShadow::new(
                     px(0.),
                     px(0.),
-                    site.tint(0.5, (0.08 * site_t + 0.4 * impact) * strength),
+                    site.tint(0.5, (0.12 * site_t + 0.3 * flare) * strength),
                 )
-                .blur_radius(px(40. + 30. * impact)),
+                .blur_radius(px(44. + 24. * flare)),
             );
         }
 
-        // The badge sits where the text began; the text moves past it.
+        // The chip sits where the text began; the text moves past it.
         let badge_w = site.map_or(0., |site| site.width(window));
-        let badge_left = BAR_TEXT_LEFT - 2.;
-        let badge_mid = (badge_left + badge_w / 2., BAR_FIELD / 2.);
         let badge = site.map(|site| {
-            let (size, alpha) = match stamp {
-                Some(s) if s < STAMP_DROP => {
-                    // Falling: it accelerates toward the bar.
-                    let p = s / STAMP_DROP;
-                    (1.45 - 0.45 * p * p, (s / 0.07).min(1.))
-                }
-                Some(_) => (1. - 0.07 * pulse(landed, 0.045), 1.),
-                None => (lerp(0.9, 1., site_t), site_t),
-            };
+            let size = lerp(0.9, 1., site_t);
             let (bw, bh) = (badge_w * size, BADGE_HEIGHT * size);
             div()
                 .absolute()
-                .left(px(badge_mid.0 - bw / 2.))
-                .top(px(badge_mid.1 - bh / 2.))
+                .left(px(BAR_TEXT_LEFT - 2. + (badge_w - bw) / 2.))
+                .top(px((BAR_FIELD - bh) / 2.))
                 .w(px(bw))
                 .h(px(bh))
                 .rounded(px(8. * size))
-                .opacity(alpha)
-                .bg(if coloured { site.tint(0.45, 0.22) } else { white(0.1) })
-                .border_1()
-                .border_color(if coloured { site.tint(0.6, 0.38) } else { white(0.14) })
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), site.tint(0.55, 0.65 * impact))
-                        .blur_radius(px(18.)),
-                ])
+                .opacity(site_t)
+                .bg(site.fill())
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(6. * size))
                 .whitespace_nowrap()
                 .text_size(px(13. * size))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if coloured { site.tint(0.7, 1.) } else { white(0.92) })
-                .when_some(site.icon.clone(), |badge, icon| {
-                    badge.child(
-                        icon.image()
-                            .size(px(14. * size))
-                            .flex_none()
-                            .rounded(px(3. * size)),
-                    )
-                })
+                .text_color(white(1.))
                 .child(site.name.clone())
-        });
-        // A ring that runs out from where it landed, fading as it goes.
-        let ripple = site.filter(|_| (0. ..0.6).contains(&landed)).map(|site| {
-            let p = landed / 0.6;
-            let grow = 34. * (1. - (1. - p).powi(3));
-            div()
-                .absolute()
-                .left(px(badge_left - grow))
-                .top(px(badge_mid.1 - BADGE_HEIGHT / 2. - grow))
-                .w(px(badge_w + 2. * grow))
-                .h(px(BADGE_HEIGHT + 2. * grow))
-                .rounded(px(8. + grow))
-                .border_1()
-                .border_color(site.tint(0.6, 0.5 * (1. - p).powf(1.5)))
         });
         // "Search YouTube [tab]" on the right while Tab would search a site.
         let hint_t = self.hint_t.value.clamp(0., 1.);
@@ -3004,9 +2957,6 @@ impl Browser {
                         .gap(px(6.))
                         .text_size(px(13.))
                         .text_color(white(0.45))
-                        .when_some(hint.icon.clone(), |row, icon| {
-                            row.child(icon.image().size(px(14.)).flex_none().rounded(px(3.)))
-                        })
                         .child(hint.hint_text()),
                 )
                 .child(
@@ -3023,8 +2973,14 @@ impl Browser {
                         .child("tab"),
                 )
         });
-        // One pane under the rows: it glides to the highlighted one.
+        // One pane under the rows: it glides to the highlighted one, carrying
+        // what Enter does there.
         let glide = self.glide_alpha.value.clamp(0., 1.);
+        let enter = self
+            .highlighted
+            .and_then(|ix| self.suggestions.get(ix))
+            .map(|row| row.hint.clone())
+            .filter(|hint| !hint.is_empty());
         let glider = div()
             .absolute()
             .left(px(BAR_PAD))
@@ -3033,7 +2989,33 @@ impl Browser {
             .h(px(SUGGESTION_HEIGHT))
             // Concentric with the bar's corners.
             .rounded(px(BAR_RADIUS - BAR_PAD))
-            .bg(white(0.12 * glide));
+            .bg(white(0.12 * glide))
+            .flex()
+            .items_center()
+            .justify_end()
+            .pr(px(12.))
+            .when_some(enter, |pane, hint| {
+                pane.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .opacity(glide)
+                        .text_size(px(12.))
+                        .text_color(white(0.5))
+                        .child(hint)
+                        .child(
+                            div()
+                                .size(px(20.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(5.))
+                                .bg(white(0.1))
+                                .child(icon("return", 12.).text_color(white(0.7))),
+                        ),
+                )
+            });
 
         div()
             .absolute()
@@ -3070,7 +3052,7 @@ impl Browser {
                         hsla(0., 0., 0.12, 0.97)
                     })
                     .border_1()
-                    .border_color(border)
+                    .border_color(white(0.1))
                     .shadow(shadows),
             )
             .child(
@@ -3087,7 +3069,6 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .children(ripple)
                     .child(
                         div()
                             .flex_none()
@@ -3216,28 +3197,8 @@ impl Browser {
                         )
                     }),
             )
-            .when(highlighted && !row.hint.is_empty(), |item| {
-                item.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(12.))
-                        .text_color(white(0.5))
-                        .child(row.hint.clone())
-                        .child(
-                            div()
-                                .size(px(20.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(5.))
-                                .bg(white(0.1))
-                                .child(icon("return", 12.).text_color(white(0.7))),
-                        ),
-                )
-            })
+            // The highlight carries the hint; the row leaves it room.
+            .when(highlighted && !row.hint.is_empty(), |item| item.pr(px(150.)))
             .into_any_element()
     }
 

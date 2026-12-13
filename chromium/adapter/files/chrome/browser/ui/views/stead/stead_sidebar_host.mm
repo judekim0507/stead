@@ -390,6 +390,10 @@
                textView:(NSTextView*)textView
     doCommandBySelector:(SEL)command {
   if (command == @selector(cancelOperation:)) {
+    // Searching a site, Esc first goes back to the default engine.
+    if (self.leaveSite && self.leaveSite()) {
+      return YES;
+    }
     [self endEditing];
     if (self.restorePageFocus) {
       self.restorePageFocus();
