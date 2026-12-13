@@ -19,6 +19,7 @@
 #include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/extensions/commands/command_service.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/profiles/profile.h"
@@ -39,6 +40,8 @@
 #include "extensions/browser/ui_util.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/browser/unpacked_installer.h"
+#include "extensions/common/api/extension_action/action_info.h"
+#include "extensions/common/command.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_set.h"
 #include "extensions/common/icons/extension_icon_set.h"
@@ -49,6 +52,8 @@
 #include "extensions/common/permissions/permission_message.h"
 #include "extensions/common/permissions/permission_set.h"
 #include "extensions/common/permissions/permissions_data.h"
+#include "ui/base/accelerators/command.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 
 namespace stead::settings {
 
@@ -208,6 +213,7 @@ class Extensions : public Section,
     const bool unpacked =
         extensions::Manifest::IsUnpackedLocation(extension.location());
     return base::DictValue()
+        .Set("commands", Commands(extension.id()))
         .Set("site_access", access)
         .Set("sites", std::move(sites))
         .Set("permissions", std::move(messages))
@@ -223,6 +229,54 @@ class Extensions : public Section,
         .Set("path", unpacked ? extension.path().value() : std::string())
         .Set("web_store",
              extensions::ManifestURL::UpdatesFromGallery(&extension));
+  }
+
+  // Its keyboard shortcuts, as chrome://extensions/shortcuts lists them:
+  // opening its action first, then its named commands.
+  base::ListValue Commands(const extensions::ExtensionId& id) const {
+    auto* service = extensions::CommandService::Get(profile());
+    base::ListValue out;
+    if (!service) {
+      return out;
+    }
+    auto describe = [](const ui::Command& command, bool active,
+                       bool action) {
+      return base::DictValue()
+          .Set("name", command.command_name())
+          .Set("description",
+               action ? std::string("Open the extension")
+                      : base::UTF16ToUTF8(command.description()))
+          .Set("shortcut",
+               active ? base::UTF16ToUTF8(
+                            command.accelerator().GetShortcutText())
+                      : std::string())
+          .Set("global", command.global());
+    };
+    for (auto type : {extensions::ActionInfo::Type::kBrowser,
+                      extensions::ActionInfo::Type::kPage,
+                      extensions::ActionInfo::Type::kAction}) {
+      bool active = false;
+      extensions::Command command;
+      if (service->GetExtensionActionCommand(
+              id, type, extensions::CommandService::ALL, &command, &active)) {
+        out.Append(describe(command, active, true));
+      }
+    }
+    ui::CommandMap named;
+    if (service->GetNamedCommands(id, extensions::CommandService::ALL,
+                                  extensions::CommandService::ANY_SCOPE,
+                                  &named)) {
+      for (auto& [name, command] : named) {
+        // As Chromium's own page does: the live key, the manifest's words.
+        extensions::Command live = service->FindCommandByName(id, name);
+        command.set_accelerator(live.accelerator());
+        command.set_global(live.global());
+        out.Append(describe(
+            command, command.accelerator().key_code() != ui::VKEY_UNKNOWN,
+            false));
+      }
+    }
+    return out;
   }
 
   // extension_incognito / extension_file_access {id, on};
@@ -255,6 +309,39 @@ class Extensions : public Section,
     }
     if (name == "extension_reload") {
       extensions::ExtensionRegistrar::Get(profile())->ReloadExtension(*id);
+      return;
+    }
+    // {id, name, keys}: "Command+Shift+Y" as Chromium spells it, or "" for
+    // none. {id, name, global} for whether it works outside Stead.
+    if (name == "extension_shortcut" && dict) {
+      auto* service = extensions::CommandService::Get(profile());
+      const std::string* command = dict->FindString("name");
+      const std::string* keys = dict->FindString("keys");
+      const std::optional<bool> global = dict->FindBool("global");
+      if (!service || !command) {
+        Fail(reply, "Missing fields.");
+        return;
+      }
+      if (keys && keys->empty()) {
+        service->RemoveKeybindingPrefs(*id, *command);
+      } else if (keys) {
+        if (ui::Command::StringToAccelerator(*keys).key_code() ==
+            ui::VKEY_UNKNOWN) {
+          Fail(reply, "Use a letter, number or key with ⌘, ⌃ or ⌥.");
+          return;
+        }
+        const ui::Accelerator wanted = ui::Command::StringToAccelerator(*keys);
+        service->UpdateKeybindingPrefs(*id, *command, *keys);
+        // Chromium drops keys it won't bind, like ⌃⌥ together, without a word.
+        if (service->FindCommandByName(*id, *command).accelerator() != wanted) {
+          Fail(reply, "Stead can’t use that shortcut. Try another.");
+          return;
+        }
+      }
+      if (global) {
+        service->SetScope(*id, *command, *global);
+      }
+      changed().Run();
       return;
     }
     if (!Policy()->UserMayModifySettings(extension, nullptr)) {

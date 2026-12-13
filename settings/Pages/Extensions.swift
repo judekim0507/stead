@@ -9,6 +9,7 @@ import SwiftUI
 struct ExtensionsPage: View {
     @EnvironmentObject var store: Store
     @State private var detail: String?
+    @State private var shortcuts = false
 
     var body: some View {
         Form {
@@ -33,7 +34,7 @@ struct ExtensionsPage: View {
                     title: "Keyboard shortcuts",
                     detail: "Keys that open or run an extension.",
                     button: "Edit…"
-                ) { store.open("chrome://extensions/shortcuts") }
+                ) { shortcuts = true }
             }
             Section {
                 ToggleRow(
@@ -57,6 +58,9 @@ struct ExtensionsPage: View {
         ) { item in
             ExtensionDetail(id: item.id) { detail = nil }
         }
+        .sheet(isPresented: $shortcuts) {
+            ShortcutsSheet { shortcuts = false }
+        }
         .onAppear(perform: presentAsked)
         .onChange(of: store.sheet) { _, _ in presentAsked() }
         .onChange(of: store.extensionError) { _, error in
@@ -77,6 +81,10 @@ struct ExtensionsPage: View {
     private func presentAsked() {
         guard let id = store.sheet else { return }
         store.sheet = nil
+        if id == "shortcuts" {
+            shortcuts = true
+            return
+        }
         if store.state.extensions.contains(where: { $0.id == id }) { detail = id }
     }
 
@@ -242,6 +250,15 @@ private struct ExtensionDetail: View {
                     } header: {
                         Header("Permissions")
                     }
+                    if !item.commands.isEmpty {
+                        Section {
+                            ForEach(item.commands, id: \.name) { command in
+                                ShortcutRow(id: id, command: command)
+                            }
+                        } header: {
+                            Header("Keyboard Shortcuts")
+                        }
+                    }
                     Section {
                         if item.unpacked {
                             LabeledContent {
@@ -349,5 +366,182 @@ private struct ExtensionIcon: View {
             }
         }
         .frame(width: size, height: size)
+    }
+}
+
+/// Every extension's keyboard shortcuts at once, as
+/// chrome://extensions/shortcuts lists them.
+private struct ShortcutsSheet: View {
+    @EnvironmentObject var store: Store
+    let close: () -> Void
+
+    private var extensions: [Snapshot.Extension] {
+        store.state.extensions.filter { $0.enabled && !$0.commands.isEmpty }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Keyboard Shortcuts").font(.system(size: 15, weight: .bold))
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            Divider()
+            Form {
+                if extensions.isEmpty {
+                    Text("No extensions have shortcuts.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(extensions) { item in
+                    Section {
+                        ForEach(item.commands, id: \.name) { command in
+                            ShortcutRow(id: item.id, command: command)
+                        }
+                    } header: {
+                        HStack(spacing: 6) {
+                            ExtensionIcon(path: item.icon, size: 16)
+                            Header(item.name)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            Divider()
+            HStack {
+                Text("Click a shortcut, then press the keys.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Done", action: close).keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 460, height: 470)
+    }
+}
+
+/// One command: what it does, its keys, and whether they work outside Stead.
+private struct ShortcutRow: View {
+    @EnvironmentObject var store: Store
+    let id: String
+    let command: Snapshot.ExtensionCommand
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: 8) {
+                if !command.shortcut.isEmpty {
+                    Picker("", selection: Binding(
+                        get: { command.global },
+                        set: { store.request("extension_shortcut", ["id": id, "name": command.name, "global": $0]) }
+                    )) {
+                        Text("In Stead").tag(false)
+                        Text("Everywhere").tag(true)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("Everywhere works even when Stead isn’t in front.")
+                }
+                ShortcutRecorder(shortcut: command.shortcut) { keys in
+                    store.request("extension_shortcut", ["id": id, "name": command.name, "keys": keys]).ok
+                }
+            }
+        } label: {
+            Text(command.description.isEmpty ? command.name : command.description)
+                .lineLimit(2)
+        }
+    }
+}
+
+/// Click, then press keys: records a shortcut as Chromium spells it, like
+/// "Command+Shift+Y". Escape cancels; Delete clears it.
+private struct ShortcutRecorder: View {
+    let shortcut: String
+    /// Sends the keys, or "" to clear; false if Stead refused them.
+    let save: (String) -> Bool
+    @State private var recording = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: toggle) {
+                Text(recording ? "Type a shortcut" : shortcut.isEmpty ? "Not set" : shortcut)
+                    .font(.system(size: 12, weight: shortcut.isEmpty || recording ? .regular : .medium))
+                    .foregroundStyle(recording || shortcut.isEmpty ? .secondary : .primary)
+                    .frame(minWidth: 96)
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(.quaternary.opacity(recording ? 0.3 : 0.6)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(recording ? Color.accentColor : .clear, lineWidth: 1.5))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(shortcut.isEmpty ? "Set shortcut" : "Shortcut \(shortcut)")
+            if !shortcut.isEmpty && !recording {
+                RemoveButton(help: "Clear shortcut") { _ = save("") }
+            }
+        }
+        .onDisappear(perform: stop)
+    }
+
+    private func toggle() {
+        recording ? stop() : start()
+    }
+
+    private func start() {
+        recording = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if event.keyCode == 53 {  // Escape
+                stop()
+            } else if (event.keyCode == 51 || event.keyCode == 117),
+                      modifiers.isDisjoint(with: [.command, .control, .option]) {
+                _ = save("")
+                stop()
+            } else if let keys = Self.keys(event), save(keys) {
+                stop()
+            } else {
+                NSSound.beep()
+            }
+            return nil
+        }
+    }
+
+    private func stop() {
+        recording = false
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    /// Chromium's spelling, or nil without ⌘, ⌃ or ⌥ or on a key it can't use.
+    static func keys(_ event: NSEvent) -> String? {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        var parts: [String] = []
+        if flags.contains(.command) { parts.append("Command") }
+        if flags.contains(.control) { parts.append("Ctrl") }
+        if flags.contains(.option) { parts.append("Alt") }
+        guard !parts.isEmpty else { return nil }
+        if flags.contains(.shift) { parts.append("Shift") }
+        let named: [UInt16: String] = [
+            123: "Left", 124: "Right", 125: "Down", 126: "Up",
+            115: "Home", 119: "End", 116: "PageUp", 121: "PageDown",
+            117: "Delete", 114: "Insert", 49: "Space", 43: "Comma", 47: "Period",
+        ]
+        if let name = named[event.keyCode] {
+            parts.append(name)
+        } else if let char = event.characters(byApplyingModifiers: [])?.uppercased(),
+                  char.count == 1, let scalar = char.unicodeScalars.first,
+                  CharacterSet.uppercaseLetters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar),
+                  scalar.isASCII {
+            parts.append(char)
+        } else {
+            return nil
+        }
+        return parts.joined(separator: "+")
     }
 }

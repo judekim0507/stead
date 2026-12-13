@@ -160,10 +160,15 @@ class NativeSettingsThrottle : public content::NavigationThrottle {
 
 }  // namespace
 
-// chrome://extensions, and chrome://extensions/?id=<id> for one extension's
-// details. Its other pages (shortcuts, errors) stay on the web.
+// chrome://extensions, chrome://extensions/?id=<id> for one extension's
+// details, and its shortcuts. Its other pages (errors) stay on the web.
 std::optional<std::string> NativeExtensionsPageFor(const GURL& url) {
-  if (!base::TrimString(url.path(), "/", base::TRIM_ALL).empty()) {
+  const std::string_view path =
+      base::TrimString(url.path(), "/", base::TRIM_ALL);
+  if (path == "shortcuts") {
+    return "extensions/shortcuts";
+  }
+  if (!path.empty()) {
     return std::nullopt;
   }
   std::string id;
@@ -181,6 +186,10 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
   }
   if (url.host() == chrome::kChromeUIExtensionsHost) {
     return NativeExtensionsPageFor(url);
+  }
+  // Google Password Manager's page: every part of it is the Passwords page.
+  if (url.host() == "password-manager") {
+    return "passwords";
   }
   if (url.host() != chrome::kChromeUISettingsHost) {
     return std::nullopt;

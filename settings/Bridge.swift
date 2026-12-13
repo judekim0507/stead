@@ -96,6 +96,14 @@ struct Snapshot: Codable {
         var unpacked = false
         var path = ""
         var webStore = false
+        var commands: [ExtensionCommand] = []
+    }
+    struct ExtensionCommand: Codable, Hashable {
+        var name: String
+        var description: String
+        /// "⇧⌘Y", or empty when it has none.
+        var shortcut: String
+        var global: Bool
     }
     var developerMode = false
     struct Password: Codable, Identifiable, Hashable {
