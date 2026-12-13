@@ -58,6 +58,23 @@ struct AppearancePage: View {
             } footer: {
                 Footer("Used when a page doesn’t choose its own fonts.")
             }
+            Section {
+                ToggleRow(
+                    title: "Highlight what has focus",
+                    detail: "Briefly rings the link or field you move to.",
+                    path: \.focusHighlight, key: "focus_highlight")
+                ToggleRow(
+                    title: "Move through pages with a text cursor",
+                    detail: "Select text with the keyboard. Press F7 to switch it on or off.",
+                    path: \.caretBrowsing, key: "caret_browsing")
+                ActionRow(
+                    title: "More accessibility settings",
+                    detail: "Zoom, contrast and VoiceOver work in Stead as in every Mac app.",
+                    button: "Open…"
+                ) { openSystem("x-apple.systempreferences:com.apple.Accessibility-Settings.extension") }
+            } header: {
+                Header("Accessibility")
+            }
         }
     }
 }

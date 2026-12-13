@@ -162,6 +162,8 @@ struct Snapshot: Codable {
     }
     var languages: [Language] = []
     var spellcheck = false
+    var focusHighlight = false
+    var caretBrowsing = false
     var autoOpen = false
     var confirmQuit = false
     // System and performance

@@ -29,13 +29,20 @@ constexpr std::pair<std::string_view, const char*> kFonts[] = {
     {"font_fixed", prefs::kWebKitFixedFontFamily},
 };
 
+constexpr BooleanPref kBooleans[] = {
+    {"focus_highlight", prefs::kAccessibilityFocusHighlightEnabled},
+    {"caret_browsing", prefs::kCaretBrowsingEnabled},
+};
+
 class Appearance : public Section {
  public:
   Appearance(Profile* profile, base::RepeatingClosure changed, Emit emit)
       : Section(profile, std::move(changed), std::move(emit)) {
     Watch({prefs::kWebKitDefaultFontSize, prefs::kWebKitMinimumFontSize,
            prefs::kWebKitStandardFontFamily, prefs::kWebKitSerifFontFamily,
-           prefs::kWebKitSansSerifFontFamily, prefs::kWebKitFixedFontFamily});
+           prefs::kWebKitSansSerifFontFamily, prefs::kWebKitFixedFontFamily,
+           prefs::kAccessibilityFocusHighlightEnabled,
+           prefs::kCaretBrowsingEnabled});
     if (ChromeZoomLevelPrefs* zoom = profile->GetZoomLevelPrefs()) {
       zoom_subscription_ = zoom->RegisterDefaultZoomLevelCallback(this->changed());
     }
@@ -54,9 +61,13 @@ class Appearance : public Section {
     for (const auto& [key, path] : kFonts) {
       out.Set(key, prefs()->GetString(path));
     }
+    AddBooleans(prefs(), kBooleans, out);
   }
 
   bool Set(std::string_view key, const base::Value& value) override {
+    if (SetBoolean(prefs(), kBooleans, key, value)) {
+      return true;
+    }
     for (const auto& [name, path] : kFonts) {
       if (key == name && value.is_string()) {
         SetString(prefs(), path, value.GetString());

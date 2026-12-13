@@ -60,6 +60,11 @@ struct PasswordsPage: View {
                     title: "Sign in automatically",
                     detail: "Use saved passwords to sign in to sites without asking.",
                     path: \.autosignin, key: "autosignin")
+                ActionRow(
+                    title: "Passkeys",
+                    detail: "Sites sign you in with the passkeys in your Mac’s Passwords app, or a security key.",
+                    button: "Open Passwords…"
+                ) { openSystem("com.apple.Passwords") }
             }
             if !store.state.neverSaved.isEmpty {
                 Section {
