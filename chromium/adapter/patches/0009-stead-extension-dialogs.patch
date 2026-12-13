@@ -1,0 +1,51 @@
+--- a/chrome/browser/ui/extensions/extension_dialog_utils_views.cc
++++ b/chrome/browser/ui/extensions/extension_dialog_utils_views.cc
+@@ -10,6 +10,8 @@
+ #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+ #include "components/constrained_window/constrained_window_views.h"
+ #include "content/public/browser/web_contents.h"
++#include "ui/base/interaction/element_tracker.h"
++#include "ui/views/bubble/bubble_anchor.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/bubble/bubble_dialog_model_host.h"
+ #include "ui/views/widget/widget.h"
+@@ -31,6 +33,21 @@
+   return container->GetExtensionsButtonAnchor();
+ }
+ 
++// Stead: beside the GPUI sidebar the toolbar lays out with no height, so its
++// buttons have nowhere to hang a bubble. Such dialogs show modally instead.
++bool IsOnScreen(views::BubbleAnchor anchor) {
++  if (anchor.IsNull()) {
++    return false;
++  }
++  if (const views::View* view = anchor.GetIfView()) {
++    return view->IsDrawn() && !view->GetBoundsInScreen().IsEmpty();
++  }
++  if (const ui::TrackedElement* element = anchor.GetIfElement()) {
++    return !element->GetScreenBounds().IsEmpty();
++  }
++  return true;
++}
++
+ }  // namespace
+ 
+ void ShowDialog(gfx::NativeWindow parent,
+@@ -55,7 +72,7 @@
+   ExtensionsContainerViews* const container =
+       parent ? GetExtensionsContainerViews(parent) : nullptr;
+   if (container && container->IsVisible() &&
+-      !GetDialogAnchor(container, extension_ids).IsNull()) {
++      IsOnScreen(GetDialogAnchor(container, extension_ids))) {
+     ShowDialog(container, extension_ids, std::move(dialog_model));
+   } else {
+     // If the container is not available, show a modal dialog.
+@@ -69,7 +86,7 @@
+   ExtensionsContainerViews* const container =
+       GetExtensionsContainerViews(web_contents);
+   if (container && container->IsVisible() &&
+-      !GetDialogAnchor(container, extension_ids).IsNull()) {
++      IsOnScreen(GetDialogAnchor(container, extension_ids))) {
+     ShowDialog(container, extension_ids, std::move(dialog_model));
+   } else {
+     ShowModalDialog(web_contents ? web_contents->GetTopLevelNativeWindow()
