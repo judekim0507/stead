@@ -185,6 +185,16 @@ struct Snapshot: Codable {
     var cards: [Card] = []
     // Extensions
     var extensions: [Extension] = []
+    // Import
+    struct ImportSource: Codable, Hashable {
+        var index: Int
+        var name: String
+        var profile: String
+        var items: [String]
+    }
+    var importDetected = false
+    var importSources: [ImportSource] = []
+    var importing = false
 
     func site(_ id: String) -> Site? {
         sites.first { $0.id == id }
@@ -213,6 +223,9 @@ final class Store: ObservableObject {
     @Published var sheet: String?
     /// Bumped each time browsing data finishes clearing.
     @Published var cleared = 0
+    /// The last import Chromium ran: true when something came over. Set
+    /// back to nil before starting one.
+    @Published var imported: Bool?
 
     var send: (String) -> Void = { _ in }
     private var nextRequest = 1
@@ -254,6 +267,8 @@ final class Store: ObservableObject {
             if let target = event["page"] as? String { show(target) }
         case "cleared":
             cleared += 1
+        case "imported":
+            imported = event["ok"] as? Bool ?? false
         default:
             break
         }

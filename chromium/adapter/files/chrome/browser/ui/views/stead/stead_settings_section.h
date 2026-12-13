@@ -113,6 +113,7 @@ STEAD_SECTION(Sites);
 STEAD_SECTION(Extensions);
 STEAD_SECTION(Passwords);
 STEAD_SECTION(Autofill);
+STEAD_SECTION(Import);
 #undef STEAD_SECTION
 
 }  // namespace stead::settings

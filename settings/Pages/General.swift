@@ -9,6 +9,7 @@ import SwiftUI
 struct GeneralPage: View {
     @EnvironmentObject var store: Store
     @State private var adding = false
+    @State private var importing = false
 
     var body: some View {
         Form {
@@ -71,6 +72,13 @@ struct GeneralPage: View {
                     ) { store.command("clear_auto_open") }
                 }
             }
+            Section(header: Header("Import")) {
+                ActionRow(
+                    title: "Bring over bookmarks and history",
+                    detail: "From Chrome, Arc, Brave, Firefox, Safari and other browsers, or a bookmarks file.",
+                    button: "Import…"
+                ) { importing = true }
+            }
             Section(header: Header("Quitting")) {
                 ToggleRow(
                     title: "Ask before quitting with ⌘Q",
@@ -80,6 +88,18 @@ struct GeneralPage: View {
         }
         .sheet(isPresented: $adding) {
             AddStartupPage(shown: $adding)
+        }
+        .sheet(isPresented: $importing) {
+            ImportSheet(shown: $importing)
+        }
+        .onAppear(perform: presentAsked)
+        .onChange(of: store.sheet) { _, _ in presentAsked() }
+    }
+
+    private func presentAsked() {
+        if store.sheet == "import" {
+            store.sheet = nil
+            importing = true
         }
     }
 
