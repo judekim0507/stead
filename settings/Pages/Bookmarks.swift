@@ -5,6 +5,7 @@
 
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Bookmarks, a folder at a time as in the Finder: opened, searched,
 /// edited, added and removed. Chromium answers for one folder each time.
@@ -17,6 +18,8 @@ struct BookmarksPage: View {
     @State private var query = ""
     @State private var editing: Edit?
     @State private var removing: Item?
+    @State private var folders: [(id: String, title: String, depth: Int)] = []
+    @State private var exported: Store.Exported?
 
     struct Crumb: Identifiable, Equatable {
         var id: String
@@ -46,6 +49,11 @@ struct BookmarksPage: View {
         Form {
             Section {
                 FilterField(text: $query, prompt: "Search bookmarks")
+                ActionRow(
+                    title: "Export bookmarks",
+                    detail: "Saves them as an HTML file other browsers can import.",
+                    button: "Export…"
+                ) { export() }
             }
             if !searching, !path.isEmpty {
                 Section {
@@ -81,6 +89,17 @@ struct BookmarksPage: View {
         }
         .onAppear(perform: load)
         .onChange(of: store.bookmarksChanged) { _, _ in load() }
+        .onChange(of: store.bookmarksExported) { _, result in exported = result }
+        .alert(
+            exported?.ok == true ? "Bookmarks exported" : "Bookmarks weren’t exported",
+            isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })
+        ) {
+            Button("OK") {}
+        } message: {
+            Text(exported?.ok == true
+                ? "Other browsers can import the file from their bookmarks settings."
+                : "Stead couldn’t write the file. Try another folder.")
+        }
         .onChange(of: folder) { _, _ in load() }
         .task(id: query) {
             try? await Task.sleep(for: .milliseconds(180))
@@ -138,6 +157,7 @@ struct BookmarksPage: View {
                     .font(.system(size: 18))
                     .foregroundStyle(Color.accentColor.opacity(0.85))
                     .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
             } else {
                 Favicon(data: item.icon, host: host(item.url))
             }
@@ -163,10 +183,15 @@ struct BookmarksPage: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
         }
         .contentShape(Rectangle())
         .onTapGesture { activate(item) }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(item.title.isEmpty ? host(item.url) : item.title)
+        .accessibilityAction { activate(item) }
         .help(item.url ?? "")
         .contextMenu {
             Button(item.folder ? "Show" : "Open") { activate(item) }
@@ -179,6 +204,14 @@ struct BookmarksPage: View {
             if !top {
                 Divider()
                 Button("Edit…") { editing = Edit(item: item, folder: item.folder) }
+                Menu("Move To") {
+                    ForEach(folders, id: \.id) { target in
+                        Button(String(repeating: "    ", count: target.depth) + target.title) {
+                            store.command("bookmark_move", ["id": item.id, "parent": target.id])
+                        }
+                        .disabled(target.id == folder || target.id == item.id)
+                    }
+                }
                 Button("Delete") { removing = item }
             }
         }
@@ -190,6 +223,22 @@ struct BookmarksPage: View {
             folder = item.id
         } else if let url = item.url {
             store.open(url)
+        }
+    }
+
+    private func export() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.html]
+        panel.nameFieldStringValue = "Stead Bookmarks.html"
+        panel.prompt = "Export"
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            store.command("bookmarks_export", url.path)
+        }
+        if let window = SettingsWindow.shared.current {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
         }
     }
 
@@ -217,6 +266,9 @@ struct BookmarksPage: View {
         }
         path = (reply.values["path"] as? [[String: Any]] ?? []).map {
             Crumb(id: $0["id"] as? String ?? "", title: $0["title"] as? String ?? "")
+        }
+        folders = (store.request("bookmark_folders").values["folders"] as? [[String: Any]] ?? []).map {
+            ($0["id"] as? String ?? "", $0["title"] as? String ?? "", $0["depth"] as? Int ?? 0)
         }
         // A folder deleted elsewhere: back to the top.
         if folder != nil, path.isEmpty, !searching { folder = nil }

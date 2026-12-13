@@ -382,6 +382,12 @@ final class Store: ObservableObject {
     @Published var historyChanged = 0
     /// Counts bookmark changes, so a shown folder asks for itself again.
     @Published var bookmarksChanged = 0
+    /// How the last bookmark export went.
+    @Published var bookmarksExported: Exported?
+    struct Exported: Equatable {
+        let id = UUID()
+        var ok: Bool
+    }
 
     @Published var securityKey: SecurityKeyEvent?
     struct SecurityKeyEvent: Equatable {
@@ -509,6 +515,8 @@ final class Store: ObservableObject {
             historyChanged += 1
         case "bookmarks_changed":
             bookmarksChanged += 1
+        case "bookmarks_exported":
+            bookmarksExported = Exported(ok: event["ok"] as? Bool ?? false)
         case "passwords_imported":
             if event["ok"] as? Bool ?? false {
                 let count = event["imported"] as? Int ?? 0

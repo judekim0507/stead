@@ -27,7 +27,10 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/files/file_path.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "chrome/browser/bookmarks/bookmark_html_writer.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -94,6 +97,29 @@ class Bookmarks : public Section, public bookmarks::BaseBookmarkModelObserver {
       }
     } else if (name == "bookmark_add" && args) {
       AddNode(*args, reply);
+    } else if (name == "bookmark_folders") {
+      base::ListValue folders;
+      for (const BookmarkNode* top : Tops()) {
+        Folders(top, 0, folders);
+      }
+      reply.Set("folders", std::move(folders));
+    } else if (name == "bookmark_move" && args) {
+      Move(*args, reply);
+    } else if (name == "bookmarks_export" && value.is_string()) {
+      bookmark_html_writer::WriteBookmarks(
+          profile(), base::FilePath::FromUTF8Unsafe(value.GetString()),
+          base::BindPostTaskToCurrentDefault(base::BindOnce(
+              [](base::WeakPtr<Bookmarks> self,
+                 bookmark_html_writer::Result result) {
+                if (self) {
+                  self->emit().Run(
+                      base::DictValue()
+                          .Set("event", "bookmarks_exported")
+                          .Set("ok", result ==
+                                         bookmark_html_writer::Result::kSuccess));
+                }
+              },
+              weak_factory_.GetWeakPtr())));
     } else {
       return false;
     }
@@ -123,6 +149,45 @@ class Bookmarks : public Section, public bookmarks::BaseBookmarkModelObserver {
             },
             weak_factory_.GetWeakPtr()),
         base::Milliseconds(150));
+  }
+
+  // The top folders shown: the bar, Other Bookmarks, and Mobile once a
+  // phone has filled it.
+  std::vector<const BookmarkNode*> Tops() {
+    std::vector<const BookmarkNode*> tops = {model_->bookmark_bar_node(),
+                                             model_->other_node()};
+    if (!model_->mobile_node()->children().empty()) {
+      tops.push_back(model_->mobile_node());
+    }
+    return tops;
+  }
+
+  void Folders(const BookmarkNode* folder, int depth, base::ListValue& out) {
+    out.Append(base::DictValue()
+                   .Set("id", base::NumberToString(folder->id()))
+                   .Set("title", folder->GetTitle())
+                   .Set("depth", depth));
+    for (const auto& child : folder->children()) {
+      if (child->is_folder()) {
+        Folders(child.get(), depth + 1, out);
+      }
+    }
+  }
+
+  // {id, parent}: to the end of another folder, never into itself.
+  void Move(const base::DictValue& args, base::DictValue& reply) {
+    const std::string* id = args.FindString("id");
+    const std::string* parent_id = args.FindString("parent");
+    const BookmarkNode* node = id ? Node(*id) : nullptr;
+    const BookmarkNode* parent = parent_id ? Node(*parent_id) : nullptr;
+    if (!node || !parent || node->is_permanent_node() || !parent->is_folder() ||
+        parent->is_root() || parent->HasAncestor(node)) {
+      Fail(reply, "It can’t go there.");
+      return;
+    }
+    if (node->parent() != parent) {
+      model_->Move(node, parent, parent->children().size());
+    }
   }
 
   const BookmarkNode* Node(const std::string& id) {
@@ -200,14 +265,8 @@ class Bookmarks : public Section, public bookmarks::BaseBookmarkModelObserver {
                         .Set("title", at->GetTitle()));
       }
     } else {
-      for (const BookmarkNode* top :
-           {static_cast<const BookmarkNode*>(model_->bookmark_bar_node()),
-            static_cast<const BookmarkNode*>(model_->other_node()),
-            static_cast<const BookmarkNode*>(model_->mobile_node())}) {
-        // The mobile folder shows only when a phone has filled it.
-        if (top && (top != model_->mobile_node() || !top->children().empty())) {
-          items.Append(Item(top));
-        }
+      for (const BookmarkNode* top : Tops()) {
+        items.Append(Item(top));
       }
     }
     reply.Set("loaded", true);
