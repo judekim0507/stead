@@ -70,6 +70,9 @@ done
 # asset directory in full so removing an icon also removes it from the app.
 rm -rf -- "$contents/Resources/Stead"
 /bin/cp -cR "$root/assets" "$contents/Resources/Stead"
+# Extensions that ship with Stead, as their authors publish them.
+rm -rf -- "$contents/Resources/Extensions"
+"$root/tools/stead-extensions.sh" "$contents/Resources/Extensions"
 /usr/bin/install -m 755 "$library" "$shell"
 /usr/bin/lipo -verify_arch arm64 "$shell"
 exports=$(/usr/bin/nm -arch arm64 -gjU "$shell")

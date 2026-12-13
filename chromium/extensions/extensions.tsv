@@ -1,0 +1,6 @@
+# Extensions that ship inside Stead.app, unmodified, as their authors publish
+# them. tools/stead-extensions.sh fetches and checks each one; Chromium
+# installs them once per profile (patch 0006) and they update themselves.
+#
+# id	version	sha256	url	name, license, source
+fkgkibajhfbepljeaefdnfnegdcjomkh	1.77.4	a61935b3d43bb6cae673aadb1f3ed25a26b6dcfa2b875d7b2fc97d8dafe2c807	https://github.com/gorhill/uBlock/releases/download/1.77.4/uBlock0_1.77.4.chromium.crx	uBlock Origin, GPL-3.0, https://github.com/gorhill/uBlock/tree/1.77.4
