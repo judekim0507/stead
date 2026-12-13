@@ -1,0 +1,50 @@
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -207,6 +207,11 @@
+ #include "chrome/browser/ui/signin/signin_view_controller.h"
+ #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_settings.h"
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS));
+ 
+ using Extension = extensions::Extension;
+@@ -1348,6 +1353,12 @@
+                           chrome::kPerformanceSubPage);
+       break;
+     case IDC_OPTIONS:
++#if BUILDFLAG(IS_MAC)
++      if (stead::IsSteadShellRequested()) {
++        stead::ShowSteadSettings(browser_);
++        break;
++      }
++#endif
+       ShowSettings(webui::GetBrowserForOpeningWebUi(browser_));
+       break;
+     case IDC_EDIT_SEARCH_ENGINES:
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -152,6 +152,8 @@
+ #include "ui/menus/cocoa/menu_controller.h"
+ #include "ui/native_theme/native_theme.h"
+ #include "url/gurl.h"
++#include "chrome/browser/ui/views/stead/stead_settings.h"
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
+ 
+ namespace {
+ 
+@@ -2102,6 +2104,11 @@
+     // Failed to load profile, show Profile Picker instead.
+     return;
+   }
++  // Stead's Settings is a window of its own.
++  if (stead::IsSteadShellRequested()) {
++    stead::ShowSteadSettings(profile);
++    return;
++  }
+   // Re-use an existing browser, or create a new one.
+   if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {
+     chrome::ShowSettings(browser);

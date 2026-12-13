@@ -1,0 +1,85 @@
+// Copyright 2026 The Stead Authors
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import AppKit
+import SwiftUI
+
+/// A window of its own, as in System Settings: the sidebar runs under the
+/// titlebar and the page's title sits level with the window controls.
+@MainActor
+final class SettingsWindow: NSObject, NSWindowDelegate {
+    static let shared = SettingsWindow()
+
+    static let size = NSSize(width: 720, height: 600)
+    static let titlebar: CGFloat = 52
+
+    private var window: NSWindow?
+
+    func show() {
+        let window = self.window ?? make()
+        self.window = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    /// The window, for sheets.
+    var current: NSWindow? { window }
+
+    func close() {
+        window?.close()
+    }
+
+    /// The page's name is the window's title, for the Window menu.
+    func retitle(_ title: String) {
+        window?.title = title
+    }
+
+    private func make() -> NSWindow {
+        let window = KeyWindow(
+            contentRect: NSRect(origin: .zero, size: Self.size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        // An empty unified toolbar gives the titlebar its full height, so the
+        // window controls line up with the page title.
+        let toolbar = NSToolbar(identifier: "dev.stead.settings")
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        window.minSize = NSSize(width: 640, height: 460)
+        window.contentViewController = NSHostingController(
+            rootView: SettingsView().environmentObject(Store.shared))
+        window.setContentSize(Self.size)
+        window.delegate = self
+        window.title = "Settings"
+        if !window.setFrameUsingName("SteadSettings") {
+            window.center()
+        }
+        window.setFrameAutosaveName("SteadSettings")
+        return window
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        // Values can change behind the window, such as the default browser.
+        Store.shared.command("activated")
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        Store.shared.command("closed")
+    }
+}
+
+/// ⌘W closes Settings even where the app's menu maps it to Close Tab.
+private final class KeyWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, event.charactersIgnoringModifiers == "w" {
+            performClose(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}

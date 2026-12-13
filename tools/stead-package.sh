@@ -92,6 +92,21 @@ done
 sign --identifier "$bundle_id.shell" "$shell"
 /usr/bin/codesign --verify --strict --all-architectures "$shell"
 
+# The native Settings window (SwiftUI). Rebuilt when its sources changed.
+settings_library="$target/release/libstead_settings.dylib"
+settings="$contents/Frameworks/libstead_settings.dylib"
+if [[ ! -f "$settings_library" || -n $(find "$root/settings" -newer "$settings_library" -print -quit) ]]; then
+    "$root/tools/stead-settings.sh" > /dev/null
+fi
+[[ ! -L "$settings" ]] || fail "unexpected settings symlink"
+/usr/bin/install -m 755 "$settings_library" "$settings"
+exports=$(/usr/bin/nm -arch arm64 -gjU "$settings")
+for symbol in stead_settings_show_v1 stead_settings_update_v1 stead_settings_close_v1; do
+    grep -Fxq "_$symbol" <<< "$exports" || fail "missing $symbol in $settings_library"
+done
+sign --identifier "$bundle_id.settings" "$settings"
+/usr/bin/codesign --verify --strict --all-architectures "$settings"
+
 # Follow the pinned ungoogled-chromium-macos signing order. Bundle
 # identifiers come from the generated plists, including those for Aperitif.
 # No Team ID exists for ad-hoc binaries. The release runtime and library
