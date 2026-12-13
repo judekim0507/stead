@@ -63,6 +63,9 @@ public func steadSettingsClose() {
 struct Snapshot: Codable {
     struct Profile: Codable {
         var name = ""
+        /// A Chromium avatar's index, or -1 for initials.
+        var avatar = -1
+        var avatarPng = ""
     }
     struct Engine: Codable, Identifiable, Hashable {
         var id: String

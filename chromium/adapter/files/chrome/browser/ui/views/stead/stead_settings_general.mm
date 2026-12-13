@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "base/base64.h"
+#include "base/memory/ref_counted_memory.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
@@ -31,6 +33,7 @@
 #include "chrome/browser/profile_resetter/profile_resetter.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/shell_integration.h"
@@ -44,6 +47,8 @@
 #include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/spellcheck/browser/pref_names.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/resource/resource_bundle.h"
+#include "ui/gfx/image/image.h"
 #include "components/prefs/pref_service.h"
 #include "components/url_formatter/url_fixer.h"
 #include "content/public/browser/web_contents.h"
@@ -104,7 +109,10 @@ class General : public Section {
   }
 
   void Add(base::DictValue& out) override {
-    out.Set("profile", base::DictValue().Set("name", ProfileName()));
+    out.Set("profile", base::DictValue()
+                           .Set("name", ProfileName())
+                           .Set("avatar", AvatarIndex())
+                           .Set("avatar_png", AvatarPng()));
     out.Set("version", version_info::GetVersionNumber());
     out.Set("default_browser", default_browser_);
 
@@ -242,6 +250,36 @@ class General : public Section {
       chrome::AttemptRestart();
     } else if (name == "reset_settings") {
       Reset(reply);
+    } else if (name == "profile_avatars") {
+      base::ListValue avatars;
+      for (size_t i = profiles::GetModernAvatarIconStartIndex();
+           i < profiles::GetDefaultAvatarIconCount(); ++i) {
+        avatars.Append(
+            base::DictValue()
+                .Set("index", static_cast<int>(i))
+                .Set("label",
+                     l10n_util::GetStringUTF16(
+                         profiles::GetDefaultAvatarLabelResourceIDAtIndex(i)))
+                .Set("png", Png(ui::ResourceBundle::GetSharedInstance().GetImageNamed(
+                                profiles::GetDefaultAvatarIconResourceIDAtIndex(i)))));
+      }
+      reply.Set("avatars", std::move(avatars));
+    } else if (name == "profile_avatar" && value.is_int()) {
+      ProfileAttributesEntry* entry = Attributes();
+      const int index = value.GetInt();
+      if (!entry) {
+        Fail(reply, "This profile is gone.");
+      } else if (index < 0) {
+        // Back to initials.
+        entry->SetAvatarIconIndex(profiles::GetPlaceholderAvatarIndex());
+        entry->SetIsUsingDefaultAvatar(true);
+      } else if (profiles::IsDefaultAvatarIconIndex(index)) {
+        entry->SetAvatarIconIndex(index);
+        entry->SetIsUsingDefaultAvatar(false);
+      } else {
+        Fail(reply, "That picture is gone.");
+      }
+      changed().Run();
     } else if (name == "language_choices") {
       base::ListValue choices;
       for (const std::string& code :
@@ -329,6 +367,33 @@ class General : public Section {
     return g_browser_process->profile_manager()
         ->GetProfileAttributesStorage()
         .GetProfileAttributesWithPath(profile()->GetPath());
+  }
+
+  static std::string Png(const gfx::Image& image) {
+    if (image.IsEmpty()) {
+      return std::string();
+    }
+    scoped_refptr<base::RefCountedMemory> bytes = image.As1xPNGBytes();
+    return bytes ? base::Base64Encode(*bytes) : std::string();
+  }
+
+  // The chosen picture, or -1 for initials.
+  int AvatarIndex() const {
+    ProfileAttributesEntry* entry = Attributes();
+    if (!entry || entry->IsUsingDefaultAvatar() ||
+        entry->GetAvatarIconIndex() == profiles::GetPlaceholderAvatarIndex()) {
+      return -1;
+    }
+    return static_cast<int>(entry->GetAvatarIconIndex());
+  }
+
+  std::string AvatarPng() const {
+    const int index = AvatarIndex();
+    if (index < 0) {
+      return std::string();
+    }
+    return Png(ui::ResourceBundle::GetSharedInstance().GetImageNamed(
+        profiles::GetDefaultAvatarIconResourceIDAtIndex(index)));
   }
 
   std::string ProfileName() const {

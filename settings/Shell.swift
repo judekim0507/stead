@@ -122,7 +122,7 @@ private struct Sidebar: View {
             Color.clear.frame(height: SettingsWindow.titlebar)
             SearchField(text: $query)
                 .padding(.horizontal, 10)
-            ProfileCard(name: store.state.profile.name) { renaming = true }
+            ProfileCard(name: store.state.profile.name, png: store.state.profile.avatarPng) { renaming = true }
                 .padding(.horizontal, 10)
                 .padding(.top, 10)
                 .padding(.bottom, 6)
@@ -198,24 +198,44 @@ private struct SearchField: View {
     }
 }
 
+/// The profile's picture, or its initial on grey.
+struct ProfileAvatar: View {
+    let name: String
+    let png: String
+    var size: CGFloat = 28
+
+    var body: some View {
+        if let data = Data(base64Encoded: png), let image = NSImage(data: data) {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .clipShape(Circle())
+                .frame(width: size, height: size)
+        } else {
+            ZStack {
+                Circle().fill(
+                    LinearGradient(
+                        colors: [Color(white: 0.52), Color(white: 0.32)],
+                        startPoint: .top, endPoint: .bottom))
+                Text(String(name.first ?? "S").uppercased())
+                    .font(.system(size: size * 0.46, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+        }
+    }
+}
+
 private struct ProfileCard: View {
     let name: String
+    var png = ""
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                ZStack {
-                    Circle().fill(
-                        LinearGradient(
-                            colors: [Color(white: 0.52), Color(white: 0.32)],
-                            startPoint: .top, endPoint: .bottom))
-                    Text(String(name.first ?? "S").uppercased())
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 28, height: 28)
+                ProfileAvatar(name: name, png: png)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(name.isEmpty ? "Profile" : name)
                         .font(.system(size: 13, weight: .semibold))
@@ -242,23 +262,85 @@ private struct RenameProfile: View {
     @EnvironmentObject var store: Store
     @Binding var shown: Bool
     @State private var name = ""
+    @State private var avatar = -1
+    @State private var avatars: [(index: Int, label: String, png: String)] = []
     @State private var error: String?
 
     var body: some View {
         SheetForm(
-            title: "Profile Name",
-            message: "Stead shows it in the menu bar and the Profiles menu.",
-            confirm: "Rename", error: error,
+            title: "Edit Profile",
+            message: "Stead shows these in the menu bar and the Profiles menu.",
+            confirm: "Save", error: error,
             canConfirm: !name.trimmingCharacters(in: .whitespaces).isEmpty,
             cancel: { shown = false },
-            done: {
-                let reply = store.request("profile_rename", name)
-                if reply.ok { shown = false } else { error = reply.error }
-            }
+            done: save
         ) {
             SheetField(label: "Name", text: $name)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Picture")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(44), spacing: 8), count: 7), spacing: 8) {
+                        choice(-1, label: "Initials") {
+                            ProfileAvatar(name: name, png: "", size: 40)
+                        }
+                        ForEach(avatars, id: \.index) { item in
+                            choice(item.index, label: item.label) {
+                                ProfileAvatar(name: name, png: item.png, size: 40)
+                            }
+                        }
+                    }
+                    .padding(4)
+                }
+                .frame(height: 160)
+            }
         }
-        .onAppear { name = store.state.profile.name }
+        .onAppear {
+            name = store.state.profile.name
+            avatar = store.state.profile.avatar
+            let list = store.request("profile_avatars").values["avatars"] as? [[String: Any]] ?? []
+            avatars = list.compactMap { item in
+                guard let index = item["index"] as? Int, let png = item["png"] as? String else { return nil }
+                return (index, item["label"] as? String ?? "", png)
+            }
+        }
+    }
+
+    private func choice<Content: View>(
+        _ index: Int, label: String, @ViewBuilder content: () -> Content
+    ) -> some View {
+        Button {
+            avatar = index
+        } label: {
+            content()
+                .padding(2)
+                .overlay(
+                    Circle().strokeBorder(
+                        avatar == index ? Color.accentColor : .clear, lineWidth: 2.5))
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(avatar == index ? .isSelected : [])
+    }
+
+    private func save() {
+        if name != store.state.profile.name {
+            let reply = store.request("profile_rename", name)
+            guard reply.ok else {
+                error = reply.error
+                return
+            }
+        }
+        if avatar != store.state.profile.avatar {
+            let reply = store.request("profile_avatar", avatar)
+            guard reply.ok else {
+                error = reply.error
+                return
+            }
+        }
+        shown = false
     }
 }
 
