@@ -214,6 +214,15 @@ struct Snapshot: Codable {
     var importDetected = false
     var importSources: [ImportSource] = []
     var importing = false
+    // Website data
+    struct SiteData: Codable, Identifiable {
+        var site: String
+        var size: Double
+        var cookies: Int
+        var id: String { site }
+    }
+    var siteDataState = "idle"
+    var siteData: [SiteData] = []
 
     func site(_ id: String) -> Site? {
         sites.first { $0.id == id }

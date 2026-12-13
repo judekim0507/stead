@@ -80,6 +80,7 @@ constexpr auto kPages = base::MakeFixedFlatMap<std::string_view,
     {"clearBrowserData", "privacy/clear"},
     {"contactInfo", "autofill"},
     {"content", "sites"},
+    {"siteData", "sites/data"},
     {"cookies", "privacy"},
     {"defaultBrowser", "general"},
     {"downloads", "general"},
@@ -181,6 +182,9 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
   if (first == "content" && first.size() < path.size()) {
     std::string_view name = path.substr(first.size() + 1);
     name = name.substr(0, name.find('/'));
+    if (name == "all" || name == "siteData") {
+      return "sites/data";
+    }
     if (auto it = kSites.find(name); it != kSites.end()) {
       return "sites/" + std::string(it->second);
     }

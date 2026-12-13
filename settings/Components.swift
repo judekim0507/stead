@@ -157,6 +157,7 @@ struct RemoveButton: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 

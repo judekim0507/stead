@@ -106,9 +106,28 @@ struct SiteKind: Identifiable {
 
 struct SitesPage: View {
     @EnvironmentObject var store: Store
+    @State private var showingData = false
 
     var body: some View {
         Form {
+            Section {
+                Button {
+                    showingData = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Tile(symbol: "internaldrive.fill", size: 22)
+                        Labelled(
+                            title: "Website Data",
+                            detail: "Cookies, storage and caches each site keeps on your Mac.")
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
             ForEach(SiteKind.groups, id: \.0) { group in
                 let kinds = group.1.filter { store.state.site($0.id) != nil }
                 if !kinds.isEmpty {
@@ -120,6 +139,119 @@ struct SitesPage: View {
                 }
             }
         }
+        .sheet(isPresented: $showingData) {
+            SiteDataSheet(shown: $showingData)
+        }
+        .onAppear(perform: presentAsked)
+        .onChange(of: store.site) { _, _ in presentAsked() }
+    }
+
+    /// chrome://settings/content/all opens the data list.
+    private func presentAsked() {
+        if store.site == "data" {
+            store.site = nil
+            showingData = true
+        }
+    }
+}
+
+/// What sites keep on this Mac, biggest first, with a way to remove it.
+private struct SiteDataSheet: View {
+    @EnvironmentObject var store: Store
+    @Binding var shown: Bool
+    @State private var filter = ""
+
+    private var entries: [Snapshot.SiteData] {
+        filter.isEmpty ? store.state.siteData
+            : store.state.siteData.filter { $0.site.localizedCaseInsensitiveContains(filter) }
+    }
+
+    private var total: Double { store.state.siteData.reduce(0) { $0 + $1.size } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Website Data")
+                    .font(.system(size: 15, weight: .bold))
+                Spacer()
+                if store.state.siteDataState == "ready" {
+                    Text("\(store.state.siteData.count) sites · \(bytes(total))")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            FilterField(text: $filter, prompt: "Search sites")
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+            Group {
+                if store.state.siteDataState != "ready" {
+                    VStack {
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                } else if entries.isEmpty {
+                    VStack {
+                        Spacer()
+                        Text(filter.isEmpty ? "No website data." : "No matching sites.")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    List(entries) { entry in
+                        HStack(spacing: 10) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, height: 18)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(entry.site).lineLimit(1)
+                                Text(detail(entry))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            RemoveButton(help: "Remove \(entry.site)’s data") {
+                                store.request("site_data_remove", entry.site)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .listStyle(.bordered(alternatesRowBackgrounds: false))
+                }
+            }
+            .frame(height: 300)
+            HStack {
+                Button("Remove All…") {
+                    confirm(
+                        "Remove all website data?",
+                        "You’ll be signed out of sites, and they’ll forget what they stored here.",
+                        button: "Remove All"
+                    ) { store.request("site_data_remove_all") }
+                }
+                .disabled(store.state.siteData.isEmpty || store.state.siteDataState != "ready")
+                Spacer()
+                Button("Done") { shown = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear { store.command("site_data_load") }
+    }
+
+    private func detail(_ entry: Snapshot.SiteData) -> String {
+        let cookies = entry.cookies == 0 ? nil
+            : "\(entry.cookies) cookie\(entry.cookies == 1 ? "" : "s")"
+        return [entry.size > 0 ? bytes(entry.size) : nil, cookies]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func bytes(_ size: Double) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
     }
 }
 
