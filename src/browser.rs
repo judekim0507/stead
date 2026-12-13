@@ -43,6 +43,13 @@ const TILE_STEP: f32 = TILE_HEIGHT + PINNED_GAP;
 /// Space between the pinned tiles and the divider under them.
 const GRID_BOTTOM: f32 = 10.;
 const TOOLBAR_HEIGHT: f32 = 44.;
+/// The address field, and the suggestions it opens into over the page: as
+/// wide as this at most (Chromium sizes its text field the same).
+const FIELD_HEIGHT: f32 = 36.;
+const PANEL_MAX_WIDTH: f32 = 560.;
+const PANEL_RADIUS: f32 = 14.;
+const SUGGESTION_HEIGHT: f32 = 34.;
+const SUGGESTION_PAD: f32 = 6.;
 const ROW_HEIGHT: f32 = 36.;
 const ROW_GAP: f32 = 2.;
 const PITCH: f32 = ROW_HEIGHT + ROW_GAP;
@@ -165,6 +172,39 @@ impl Favicon {
     }
 }
 
+/// One of the address field's suggestions.
+struct SuggestionRow {
+    /// "search", "history" (a past search), "url" or "tab" (switch to it).
+    kind: SharedString,
+    title: SharedString,
+    detail: SharedString,
+    /// What Enter does, shown on the highlighted row.
+    hint: SharedString,
+    icon: Option<Favicon>,
+}
+
+#[cfg(target_os = "macos")]
+impl SuggestionRow {
+    fn live(row: crate::engine::Suggestion) -> Self {
+        Self {
+            kind: row.kind.into(),
+            title: row.title.into(),
+            detail: row.detail.into(),
+            hint: row.hint.into(),
+            icon: row.favicon.map(Favicon::Live),
+        }
+    }
+}
+
+/// The list under the field: a hairline, then the rows, padded.
+fn suggestions_height(rows: usize) -> f32 {
+    if rows == 0 {
+        0.
+    } else {
+        1. + SUGGESTION_PAD * 2. + rows as f32 * SUGGESTION_HEIGHT
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct Site {
     title: SharedString,
@@ -188,7 +228,8 @@ impl Site {
                 match (url.scheme(), url.host_str()) {
                     ("chrome", Some("newtab" | "new-tab-page")) => String::new(),
                     ("http" | "https", Some(_)) => {
-                        url[url::Position::BeforeHost..url::Position::AfterPort].to_owned()
+                        let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
+                        host.strip_prefix("www.").unwrap_or(host).to_owned()
                     }
                     (scheme, Some(host)) => format!("{scheme}://{host}"),
                     (scheme, None) => format!("{scheme}:"),
@@ -426,6 +467,19 @@ pub struct Browser {
     can_go_back: bool,
     can_go_forward: bool,
     insecure: bool,
+    /// The active tab is a search engine's results: its name and the query.
+    query: Option<(SharedString, SharedString)>,
+    /// Editing the address field (Chromium's text field sits over ours), its
+    /// suggestions (kept while they close) and the highlighted one.
+    editing: bool,
+    suggestions: Vec<SuggestionRow>,
+    highlighted: Option<usize>,
+    /// The suggestions opening over the page (1) or closed (0), and the
+    /// height of their list.
+    panel_t: Spring,
+    panel_h: Spring,
+    /// Where Chromium was last told the suggestions are ("" for nowhere).
+    panel_sent: String,
     /// Chromium keeps a single tab strip per window. Space lists are projections
     /// of that order; use native indices for moves across interleaved spaces.
     strip_order: Vec<Id>,
@@ -530,13 +584,35 @@ impl Browser {
         cx.notify();
     }
 
-    pub fn sync_tabs(&mut self, snapshot: crate::engine::Snapshot, cx: &mut Context<Self>) {
+    pub fn sync_tabs(&mut self, mut snapshot: crate::engine::Snapshot, cx: &mut Context<Self>) {
         if self.session.is_none() {
             return;
         }
         let mut changed = self.insecure != snapshot.insecure
             || self.can_go_back != snapshot.can_go_back
             || self.can_go_forward != snapshot.can_go_forward;
+        let query = snapshot
+            .query
+            .take()
+            .map(|query| (query.engine.into(), query.terms.into()));
+        if query != self.query {
+            self.query = query;
+            changed = true;
+        }
+        if let Some(omnibox) = snapshot.omnibox.take() {
+            self.suggestions = omnibox
+                .suggestions
+                .into_iter()
+                .map(SuggestionRow::live)
+                .collect();
+            self.highlighted = usize::try_from(omnibox.selected).ok();
+            self.editing = true;
+            changed = true;
+        } else if self.editing {
+            self.editing = false;
+            self.highlighted = None;
+            changed = true;
+        }
         self.insecure = snapshot.insecure;
         self.can_go_back = snapshot.can_go_back;
         self.can_go_forward = snapshot.can_go_forward;
@@ -838,6 +914,13 @@ impl Browser {
             can_go_back: false,
             can_go_forward: false,
             insecure: false,
+            query: None,
+            editing: false,
+            suggestions: Vec::new(),
+            highlighted: None,
+            panel_t: Spring::new(0., 30.),
+            panel_h: Spring::new(0., 30.),
+            panel_sent: String::new(),
             strip_order: Vec::new(),
             reveal_active: false,
             focus: cx.focus_handle(),
@@ -2033,6 +2116,12 @@ impl Render for Browser {
         for item in self.pinned.iter_mut().chain(&mut self.tabs) {
             animating |= item.step(dt);
         }
+        self.panel_t.set(if self.editing { 1. } else { 0. });
+        self.panel_h.set(if self.editing {
+            suggestions_height(self.suggestions.len())
+        } else {
+            0.
+        });
         for spring in [
             &mut self.grid_rows,
             &mut self.grid_columns,
@@ -2040,6 +2129,8 @@ impl Render for Browser {
             &mut self.room_t,
             &mut self.shown_t,
             &mut self.reload_turn,
+            &mut self.panel_t,
+            &mut self.panel_h,
         ] {
             animating |= spring.step(dt);
         }
@@ -2125,6 +2216,44 @@ impl Render for Browser {
                 lights.offset(f64::from(sidebar_x));
             }
         }
+
+        // The address field opens into its suggestions over the page: from
+        // the field's own size to as wide as the page allows, the list
+        // growing under it as results come in.
+        let field_width = width - INSET * 2.;
+        let panel_width = field_width
+            .max(PANEL_MAX_WIDTH.min(f32::from(window.viewport_size().width) - INSET * 2.));
+        let open = self.panel_t.value.clamp(0., 1.);
+        // Chromium passes clicks beside the sidebar through to the page,
+        // except over the suggestions.
+        let sent = if self.editing {
+            format!(
+                "{},{},{},{}",
+                sidebar_x + INSET,
+                TOOLBAR_HEIGHT,
+                panel_width,
+                FIELD_HEIGHT + suggestions_height(self.suggestions.len())
+            )
+        } else if open < 0.001 {
+            String::new()
+        } else {
+            self.panel_sent.clone()
+        };
+        if sent != self.panel_sent {
+            self.command("omnibox-panel", 0, &sent);
+            self.panel_sent = sent;
+        }
+        if !self.editing && open < 0.001 {
+            self.suggestions.clear();
+        }
+        let panel = (self.editing || open > 0.001).then(|| {
+            self.suggestions_panel(
+                sidebar_x + INSET,
+                lerp(field_width, panel_width, open),
+                open,
+                cx,
+            )
+        });
 
         let sidebar = (shown > 0.001).then(|| {
             div()
@@ -2243,6 +2372,8 @@ impl Render for Browser {
             })
             // Above everything: the lifted item, free of the sidebar's clip.
             .children(floating)
+            // ...and the address field's suggestions, over the page.
+            .children(panel)
     }
 }
 
@@ -2461,12 +2592,25 @@ impl Browser {
                                 ..Default::default()
                             })
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(if host.is_some() {
+                            .text_color(if host.is_some() || self.query.is_some() {
                                 white(0.92)
                             } else {
                                 white(0.4)
                             })
-                            .child(host.unwrap_or_else(|| "Search or enter address".into())),
+                            .child(match &self.query {
+                                // A search shows as the engine and the query.
+                                Some((engine, terms)) => div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(engine.clone())
+                                    .child(div().text_color(white(0.28)).child("/"))
+                                    .child(div().text_color(white(0.55)).child(terms.clone()))
+                                    .into_any_element(),
+                                None => host
+                                    .unwrap_or_else(|| "Search or enter address".into())
+                                    .into_any_element(),
+                            }),
                     ),
             )
             .child(
@@ -2489,6 +2633,132 @@ impl Browser {
                             }))
                     }),
             )
+    }
+
+    /// The address field opened into its suggestions. Chromium's text field
+    /// sits over the top row; the rest is ours. `open` is how far it has
+    /// opened, from the field's own size.
+    fn suggestions_panel(
+        &self,
+        left: f32,
+        width: f32,
+        open: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let list = self.panel_h.value.max(0.);
+        div()
+            .id("suggestions")
+            .absolute()
+            .left(px(left))
+            .top(px(TOOLBAR_HEIGHT))
+            .w(px(width))
+            .h(px(FIELD_HEIGHT + list))
+            .rounded(px(lerp(TILE_RADIUS, PANEL_RADIUS, open)))
+            .bg(hsla(0., 0., 0.15, 1.))
+            .shadow(lifted(open))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            // Clicks on it stay with it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().h(px(FIELD_HEIGHT)).flex_none())
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(1.))
+                    .mx(px(12.))
+                    .bg(white(0.07 * open)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .p(px(SUGGESTION_PAD))
+                    .opacity(((open - 0.3) / 0.7).clamp(0., 1.))
+                    .children(self.suggestions.iter().enumerate().map(|(ix, row)| {
+                        self.suggestion(ix, row, cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn suggestion(&self, ix: usize, row: &SuggestionRow, cx: &mut Context<Self>) -> AnyElement {
+        let highlighted = self.highlighted == Some(ix);
+        let glyph = match row.kind.as_ref() {
+            "search" => "search",
+            "history" => "clock",
+            "tab" => "tab",
+            _ => "globe",
+        };
+        let icon = match &row.icon {
+            Some(favicon) => favicon
+                .image()
+                .size(px(16.))
+                .flex_none()
+                .rounded(px(3.))
+                .into_any_element(),
+            None => icon(glyph, 16.)
+                .text_color(white(if highlighted { 0.75 } else { 0.5 }))
+                .into_any_element(),
+        };
+        div()
+            .id(("suggestion", ix))
+            .flex_none()
+            .h(px(SUGGESTION_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(8.))
+            .rounded(px(9.))
+            .when(highlighted, |row| row.bg(white(0.09)))
+            .when(!highlighted, |row| row.hover_style(|s| s.bg(white(0.045))))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.command("suggestion", 0, &ix.to_string());
+                }),
+            )
+            .child(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(white(0.92))
+                            .child(row.title.clone()),
+                    )
+                    .when(!row.detail.is_empty(), |text| {
+                        text.child(
+                            div()
+                                .flex_shrink(1.)
+                                .min_w(px(40.))
+                                .truncate()
+                                .text_color(white(0.42))
+                                .child(row.detail.clone()),
+                        )
+                    }),
+            )
+            .when(highlighted && !row.hint.is_empty(), |item| {
+                item.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(white(0.45))
+                        .child(row.hint.clone()),
+                )
+            })
+            .into_any_element()
     }
 
     fn pinned_grid(&self, grid: Grid, cx: &mut Context<Self>) -> impl IntoElement {

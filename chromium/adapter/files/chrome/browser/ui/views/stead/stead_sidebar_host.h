@@ -17,6 +17,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/stead/stead_sidebar_model.h"
 #include "ui/gfx/geometry/rect.h"
+#include "url/gurl.h"
 
 class BrowserWindowInterface;
 #ifdef __OBJC__
@@ -36,6 +37,7 @@ namespace stead {
 struct SteadShellApi;
 struct ActionSink;
 struct ObjCStorage;
+class SteadOmnibox;
 
 // Hosts the GPUI sidebar (libstead_shell.dylib) at the leading edge of one
 // normal browser window and bridges it to that window's TabStripModel.
@@ -117,6 +119,22 @@ class SteadSidebarHost : public TabStripModelObserver {
   // Moves the sidebar, the page corners beside it, the edge that brings it
   // back and the traffic lights to the springs' current values.
   void Place();
+  // Over the page: above whatever the page added since.
+  void BringToFront();
+
+  // The address field. Suggestions changed, or editing ended.
+  void OnOmniboxChanged();
+  void OnEditingEnded();
+  // Opens the suggestion at `index` (switching to its tab if open), ending
+  // the edit. Returns whether there was one.
+  bool OpenSuggestion(int index);
+  // The favicon id for a suggestion's page, fetching it the first time;
+  // 0 until it has arrived.
+  uint64_t SuggestionIcon(const GURL& url);
+  // Whether `url` is a search engine's results; its name and the query.
+  bool SearchTerms(const GURL& url,
+                   std::u16string* engine,
+                   std::u16string* terms) const;
   void SyncNow();
   WindowSnapshot BuildSnapshot(bool* icons_changed);
 
@@ -149,6 +167,11 @@ class SteadSidebarHost : public TabStripModelObserver {
   // BrowserView-local client area and visibility from the last Layout().
   gfx::Rect client_;
   bool visible_ = false;
+
+  // The address field's suggestions, from the first edit; and whether the
+  // sidebar spans the page for them (until the shell has closed them).
+  std::unique_ptr<SteadOmnibox> omnibox_;
+  bool panel_open_ = false;
 
   bool sync_scheduled_ = false;
   std::string last_json_;

@@ -43,6 +43,18 @@ struct TabSnapshot {
   bool operator==(const TabSnapshot&) const = default;
 };
 
+// One row of the address field's suggestions.
+struct SuggestionSnapshot {
+  // "search", "history" (a past search), "url" or "tab" (switch to it).
+  std::string kind;
+  std::string title;   // UTF-8: the query, or the page's title.
+  std::string detail;  // UTF-8: the page's address, if titled.
+  std::string hint;    // UTF-8: what Enter does ("Search Google").
+  uint64_t icon = 0;   // A favicon id delivered like a tab's; 0 for none.
+
+  bool operator==(const SuggestionSnapshot&) const = default;
+};
+
 struct WindowSnapshot {
   std::vector<TabSnapshot> tabs;
   uint64_t active = 0;
@@ -51,6 +63,14 @@ struct WindowSnapshot {
   bool insecure = false;
   bool can_go_back = false;
   bool can_go_forward = false;
+  // The active tab is a search engine's results: its name and the query.
+  std::string search_engine;
+  std::string search_terms;
+  // While the address field is being edited: its suggestions and the
+  // highlighted one (-1 for none).
+  bool editing = false;
+  int highlighted = -1;
+  std::vector<SuggestionSnapshot> suggestions;
 
   bool operator==(const WindowSnapshot&) const = default;
 };
@@ -76,6 +96,8 @@ enum class ActionType {
   kMove,
   kPin,
   kWidth,
+  kSuggestion,
+  kOmniboxPanel,
 };
 
 std::optional<ActionType> ParseActionType(std::string_view action);
@@ -89,6 +111,15 @@ std::optional<bool> ParsePinned(std::string_view value);
 // Points for "width", rounded and clamped to the bounds above. Rejects
 // non-numeric, non-finite and non-positive values.
 std::optional<int> ParseWidth(std::string_view value);
+
+// "x,y,w,h" in points for "omnibox-panel"; empty for none.
+struct PanelRect {
+  double x = 0;
+  double y = 0;
+  double width = 0;
+  double height = 0;
+};
+std::optional<PanelRect> ParsePanelRect(std::string_view value);
 
 // URL for "navigate": trimmed, fixed up like typed input ("example.com" ->
 // "http://example.com/"). Returns nullopt for empty or invalid input and for

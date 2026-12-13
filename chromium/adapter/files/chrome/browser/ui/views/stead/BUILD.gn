@@ -36,6 +36,8 @@ source_set("verify") {
 
 source_set("stead") {
   sources = [
+    "stead_omnibox.cc",
+    "stead_omnibox.h",
     "stead_shell_abi.h",
     "stead_shell_library.h",
     "stead_shell_library.mm",
@@ -50,6 +52,15 @@ source_set("stead") {
   ]
   deps = [
     ":verify",
+    "//chrome/browser/autocomplete",
+    "//chrome/browser/favicon",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/search_engines",
+    "//components/favicon/core",
+    "//components/keyed_service/core",
+    "//components/omnibox/browser",
+    "//components/search_engines",
+    "//third_party/metrics_proto",
     "//chrome/browser/ui:browser_commands",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_enums",

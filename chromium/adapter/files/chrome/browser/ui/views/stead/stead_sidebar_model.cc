@@ -10,6 +10,7 @@
 
 #include "base/json/string_escape.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "components/url_formatter/url_fixer.h"
 #include "url/url_constants.h"
@@ -91,6 +92,38 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
     out.push_back(',');
     AppendBool("insecure", true, &out);
   }
+  if (!snapshot.search_terms.empty()) {
+    out.append(",\"query\":{");
+    AppendString("engine", snapshot.search_engine, &out);
+    out.push_back(',');
+    AppendString("terms", snapshot.search_terms, &out);
+    out.push_back('}');
+  }
+  if (snapshot.editing) {
+    out.append(",\"omnibox\":{");
+    AppendKey("selected", &out);
+    out.append(base::NumberToString(snapshot.highlighted));
+    out.append(",\"suggestions\":[");
+    bool first_suggestion = true;
+    for (const SuggestionSnapshot& row : snapshot.suggestions) {
+      if (!first_suggestion) {
+        out.push_back(',');
+      }
+      first_suggestion = false;
+      out.push_back('{');
+      AppendString("kind", row.kind, &out);
+      out.push_back(',');
+      AppendString("title", row.title, &out);
+      out.push_back(',');
+      AppendString("detail", row.detail, &out);
+      out.push_back(',');
+      AppendString("hint", row.hint, &out);
+      out.push_back(',');
+      AppendU64("icon", row.icon, &out);
+      out.push_back('}');
+    }
+    out.append("]}");
+  }
   out.push_back('}');
   return out;
 }
@@ -108,6 +141,8 @@ std::optional<ActionType> ParseActionType(std::string_view action) {
       {"move", ActionType::kMove},         {"pin", ActionType::kPin},
       {"width", ActionType::kWidth},          {"page-info", ActionType::kPageInfo},
       {"collapse", ActionType::kCollapse},  {"select", ActionType::kSelect},
+      {"suggestion", ActionType::kSuggestion},
+      {"omnibox-panel", ActionType::kOmniboxPanel},
   };
   for (const auto& entry : kActions) {
     if (entry.name == action) {
@@ -153,6 +188,29 @@ std::optional<int> ParseWidth(std::string_view value) {
     return kMaxSidebarWidth;
   }
   return static_cast<int>(width);
+}
+
+std::optional<PanelRect> ParsePanelRect(std::string_view value) {
+  value = base::TrimWhitespaceASCII(value, base::TRIM_ALL);
+  if (value.empty()) {
+    return PanelRect();
+  }
+  const std::vector<std::string_view> parts = base::SplitStringPiece(
+      value, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
+  if (parts.size() != 4) {
+    return std::nullopt;
+  }
+  double numbers[4];
+  for (size_t i = 0; i < 4; ++i) {
+    if (!base::StringToDouble(parts[i], &numbers[i]) ||
+        !std::isfinite(numbers[i]) || std::abs(numbers[i]) > 100000) {
+      return std::nullopt;
+    }
+  }
+  if (numbers[2] < 0 || numbers[3] < 0) {
+    return std::nullopt;
+  }
+  return PanelRect{numbers[0], numbers[1], numbers[2], numbers[3]};
 }
 
 std::optional<GURL> ParseNavigationUrl(std::string_view value) {

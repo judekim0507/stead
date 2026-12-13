@@ -33,7 +33,44 @@ pub struct Snapshot {
     pub can_go_forward: bool,
     #[serde(default)]
     pub insecure: bool,
+    /// The active tab is a search engine's results.
+    #[serde(default)]
+    pub query: Option<Query>,
+    /// Present while the address field is being edited.
+    #[serde(default)]
+    pub omnibox: Option<Omnibox>,
 }
+
+#[derive(Deserialize)]
+pub struct Query {
+    pub engine: String,
+    pub terms: String,
+}
+
+#[derive(Deserialize)]
+pub struct Omnibox {
+    /// The highlighted suggestion; negative for none.
+    pub selected: i64,
+    pub suggestions: Vec<Suggestion>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct Suggestion {
+    /// "search", "history", "url" or "tab".
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub icon: u64,
+    #[serde(skip)]
+    pub favicon: Option<Arc<gpui::RenderImage>>,
+}
+
+/// Suggestions' favicon ids start here, apart from tab ids.
+const SUGGESTION_ICONS: u64 = 1 << 40;
 
 #[derive(Deserialize)]
 pub struct Tab {
@@ -76,6 +113,8 @@ struct Mount {
     session: Session,
     icons: HashMap<u64, Arc<gpui::RenderImage>>,
     pending: HashMap<u64, Option<Arc<gpui::RenderImage>>>,
+    /// Suggestions' favicons, kept for the session: Chromium sends each once.
+    suggestion_icons: HashMap<u64, Arc<gpui::RenderImage>>,
 }
 
 struct Shell {
@@ -153,6 +192,7 @@ impl Shell {
                 session,
                 icons: HashMap::new(),
                 pending: HashMap::new(),
+                suggestion_icons: HashMap::new(),
             },
         );
         id
@@ -236,6 +276,29 @@ pub unsafe extern "C" fn stead_sync_v1(id: u64, json: *const c_char) {
         };
         let updated = shell.app.update(|cx| {
             mount.window.update(cx, |browser, window, cx| {
+                let staged: Vec<u64> = mount
+                    .pending
+                    .keys()
+                    .copied()
+                    .filter(|id| *id >= SUGGESTION_ICONS)
+                    .collect();
+                for id in staged {
+                    match mount.pending.remove(&id).flatten() {
+                        Some(icon) => {
+                            mount.suggestion_icons.insert(id, icon);
+                        }
+                        None => {
+                            if let Some(icon) = mount.suggestion_icons.remove(&id) {
+                                let _ = window.drop_image(icon);
+                            }
+                        }
+                    }
+                }
+                if let Some(omnibox) = &mut snapshot.omnibox {
+                    for row in &mut omnibox.suggestions {
+                        row.favicon = mount.suggestion_icons.get(&row.icon).cloned();
+                    }
+                }
                 if !mount.pending.is_empty() || !mount.icons.is_empty() {
                     let mut old = std::mem::take(&mut mount.icons);
                     for tab in &mut snapshot.tabs {
@@ -273,7 +336,7 @@ pub extern "C" fn stead_unmount_v1(id: u64) {
         mount.session.0.attached.set(false);
         shell.app.update(|cx| {
             let _ = mount.window.update(cx, |_, window, _| {
-                for icon in mount.icons.into_values() {
+                for icon in mount.icons.into_values().chain(mount.suggestion_icons.into_values()) {
                     let _ = window.drop_image(icon);
                 }
                 window.remove_window();

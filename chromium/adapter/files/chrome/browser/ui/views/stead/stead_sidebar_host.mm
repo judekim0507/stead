@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
+#include <set>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -30,8 +32,12 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/cancelable_task_tracker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/favicon/favicon_service_factory.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
@@ -39,7 +45,14 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
+#include "chrome/browser/ui/views/stead/stead_omnibox.h"
 #include "chrome/browser/ui/views/stead/stead_shell_library.h"
+#include "components/favicon/core/favicon_service.h"
+#include "components/keyed_service/core/service_access_type.h"
+#include "components/omnibox/browser/autocomplete_match.h"
+#include "components/omnibox/browser/autocomplete_result.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
@@ -62,32 +75,57 @@
 
 // The empty view handed to the shell. The shell adds its GPUI view inside it
 // and is expected to track its bounds (e.g. with an autoresizing mask).
+// It is as wide as the sidebar, and while the address field's suggestions
+// are open, as wide as the page too: there it passes clicks through to the
+// page everywhere but over the suggestions.
 @interface SteadSidebarContainerView : NSView <NSTextFieldDelegate>
-@property(nonatomic, copy) BOOL (^submitText)(NSString*);
+// What was typed: the whole field, and whether it shrank.
+@property(nonatomic, copy) void (^textChanged)(NSString*, BOOL);
+// Arrow keys: moves the highlight; whether it moved.
+@property(nonatomic, copy) BOOL (^moveSelection)(NSInteger);
+// Enter: opens the highlight; whether there was one.
+@property(nonatomic, copy) BOOL (^submitSelection)(void);
+@property(nonatomic, copy) void (^editingEnded)(void);
 @property(nonatomic, copy) void (^restorePageFocus)(void);
 @property(nonatomic, strong) NSView* editor;
 @property(nonatomic, strong) NSTextField* field;
+// The sidebar's width, and where the shell draws the suggestions (top-left
+// origin, in this view's points).
+@property(nonatomic) CGFloat sidebarWidth;
+@property(nonatomic) NSRect panelRect;
+// The field's width, from the sidebar's leading inset.
+@property(nonatomic) CGFloat editorWidth;
 - (void)editAddress:(NSString*)text;
+- (void)setFieldText:(NSString*)text completion:(NSUInteger)completion;
 - (void)endEditing;
+// Whether a click at `event`'s location is outside the field and its
+// suggestions.
+- (BOOL)isOutside:(NSEvent*)event;
 @end
 
-@implementation SteadSidebarContainerView
+@implementation SteadSidebarContainerView {
+  NSUInteger _lastLength;
+  // While the window isn't key, the edit waits: Chromium hands focus back
+  // to the page when the window returns, and the field takes it again.
+  BOOL _away;
+  NSRange _awaySelection;
+}
 @synthesize field = _field;
 @synthesize editor = _editor;
-@synthesize submitText = _submitText;
+@synthesize textChanged = _textChanged;
+@synthesize moveSelection = _moveSelection;
+@synthesize submitSelection = _submitSelection;
+@synthesize editingEnded = _editingEnded;
 @synthesize restorePageFocus = _restorePageFocus;
+@synthesize sidebarWidth = _sidebarWidth;
+@synthesize panelRect = _panelRect;
+@synthesize editorWidth = _editorWidth;
 
 - (instancetype)initWithFrame:(NSRect)frame {
   if ((self = [super initWithFrame:frame])) {
     self.autoresizesSubviews = YES;
     self.clipsToBounds = YES;
-    // The window's ground, under GPUI: the same as BrowserView's when docked,
-    // and over the page while the sidebar comes out over it.
     self.wantsLayer = YES;
-    self.layer.backgroundColor =
-        [NSColor colorWithSRGBRed:22 / 255.0 green:22 / 255.0 blue:22 / 255.0
-                            alpha:1]
-            .CGColor;
     self.accessibilityElement = YES;
     self.accessibilityRole = NSAccessibilityGroupRole;
     self.accessibilityLabel = @"Sidebar";
@@ -95,21 +133,22 @@
   return self;
 }
 
-// GPUI draws the address control. Only mount an AppKit field editor for
-// the duration of an edit, to participate in the native responder chain,
-// input methods, selection, undo, and the standard Edit menu.
+// The field's frame: over the address field the shell draws, as wide as
+// the suggestions it opens into.
+- (NSRect)editorFrame {
+  const CGFloat width = std::max(self.editorWidth, self.sidebarWidth - 16);
+  return NSMakeRect(8, NSHeight(self.bounds) - 80, width, 36);
+}
+
+// GPUI draws the address control and its suggestions. Only mount an AppKit
+// field editor for the duration of an edit, to participate in the native
+// responder chain, input methods, selection, undo, and the standard Edit
+// menu. It is clear: the shell draws everything under the text.
 - (void)editAddress:(NSString*)text {
   if (!self.editor) {
-    NSRect frame = NSMakeRect(8, NSHeight(self.bounds) - 80,
-                              NSWidth(self.bounds) - 16, 36);
+    const NSRect frame = [self editorFrame];
     NSView* editor = [[NSView alloc] initWithFrame:frame];
-    editor.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
-    editor.wantsLayer = YES;
-    editor.layer.cornerRadius = 12;
-    editor.layer.backgroundColor =
-        [NSColor colorWithSRGBRed:.17 green:.17 blue:.17 alpha:1].CGColor;
-    editor.layer.borderColor = [NSColor colorWithWhite:1 alpha:.20].CGColor;
-    editor.layer.borderWidth = 1;
+    editor.autoresizingMask = NSViewMinYMargin;
     NSTextField* field = [[NSTextField alloc]
         initWithFrame:NSMakeRect(10, 9, NSWidth(frame) - 20, 18)];
     field.autoresizingMask = NSViewWidthSizable;
@@ -124,15 +163,32 @@
     field.allowsEditingTextAttributes = NO;
     field.focusRingType = NSFocusRingTypeNone;
     field.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    field.textColor = NSColor.labelColor;
+    field.textColor = [NSColor colorWithWhite:1 alpha:0.92];
     field.accessibilityLabel = @"Address and search";
-    field.placeholderString = @"Search or enter address";
+    field.placeholderAttributedString = [[NSAttributedString alloc]
+        initWithString:@"Search or enter address"
+            attributes:@{
+              NSFontAttributeName : field.font,
+              NSForegroundColorAttributeName : [NSColor colorWithWhite:1
+                                                                 alpha:0.4],
+            }];
     field.delegate = self;
     [editor addSubview:field];
     [self addSubview:editor positioned:NSWindowAbove relativeTo:nil];
     self.editor = editor;
+    _away = NO;
+    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self
+               selector:@selector(windowDidResignKey:)
+                   name:NSWindowDidResignKeyNotification
+                 object:self.window];
+    [center addObserver:self
+               selector:@selector(windowDidBecomeKey:)
+                   name:NSWindowDidBecomeKeyNotification
+                 object:self.window];
     self.field = field;
     field.stringValue = text;
+    _lastLength = text.length;
   }
   [self.field selectText:nil];
   NSTextView* editorView = (NSTextView*)self.field.currentEditor;
@@ -143,21 +199,116 @@
   editorView.automaticDashSubstitutionEnabled = NO;
   editorView.automaticTextReplacementEnabled = NO;
   editorView.automaticSpellingCorrectionEnabled = NO;
+  editorView.insertionPointColor = NSColor.whiteColor;
   [editorView scrollRangeToVisible:NSMakeRange(0, 0)];
+}
+
+- (void)setEditorWidth:(CGFloat)width {
+  _editorWidth = width;
+  if (self.editor) {
+    self.editor.frame = [self editorFrame];
+  }
+}
+
+// Replaces the text without it counting as typing, selecting the last
+// `completion` characters (an inline completion), else with the caret at
+// the end.
+- (void)setFieldText:(NSString*)text completion:(NSUInteger)completion {
+  NSTextView* editorView = (NSTextView*)self.field.currentEditor;
+  if (!editorView || [editorView.string isEqualToString:text]) {
+    return;
+  }
+  editorView.string = text;
+  _lastLength = text.length;
+  completion = std::min(completion, static_cast<NSUInteger>(text.length));
+  editorView.selectedRange =
+      NSMakeRange(text.length - completion, completion);
+  [editorView scrollRangeToVisible:NSMakeRange(text.length - completion, 0)];
+}
+
+- (void)windowDidResignKey:(NSNotification*)notification {
+  if (!self.editor) {
+    return;
+  }
+  _away = YES;
+  NSText* editor = self.field.currentEditor;
+  _awaySelection = editor ? editor.selectedRange
+                          : NSMakeRange(self.field.stringValue.length, 0);
+}
+
+- (void)windowDidBecomeKey:(NSNotification*)notification {
+  if (!self.editor || !_away) {
+    return;
+  }
+  // After Chromium restores its own focus.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (!self.editor || !self->_away) {
+      return;
+    }
+    self->_away = NO;
+    if (!self.field.currentEditor) {
+      [self.window makeFirstResponder:self.field];
+    }
+    NSText* editor = self.field.currentEditor;
+    const NSUInteger length = editor.string.length;
+    const NSRange range = self->_awaySelection;
+    editor.selectedRange = NSMakeRange(
+        std::min(range.location, length),
+        std::min(range.length, length - std::min(range.location, length)));
+  });
 }
 
 - (void)endEditing {
   if (!self.editor) {
     return;
   }
+  _away = NO;
+  [NSNotificationCenter.defaultCenter removeObserver:self
+                                                name:NSWindowDidResignKeyNotification
+                                              object:nil];
+  [NSNotificationCenter.defaultCenter removeObserver:self
+                                                name:NSWindowDidBecomeKeyNotification
+                                              object:nil];
   self.field.delegate = nil;
   [self.field abortEditing];
   [self.editor removeFromSuperview];
   self.field = nil;
   self.editor = nil;
+  if (self.editingEnded) {
+    self.editingEnded();
+  }
+}
+
+- (BOOL)isOutside:(NSEvent*)event {
+  if (!self.editor || event.window != self.window) {
+    return NO;
+  }
+  const NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
+  const NSPoint top = NSMakePoint(local.x, NSHeight(self.bounds) - local.y);
+  const BOOL outside = !NSPointInRect(local, self.editor.frame) &&
+                      !NSPointInRect(top, self.panelRect);
+  // A click that brings the window back somewhere else ends the edit; the
+  // field doesn't take focus back from where it landed.
+  if (outside) {
+    _away = NO;
+  }
+  return outside;
+}
+
+- (void)controlTextDidChange:(NSNotification*)notification {
+  NSString* text = self.field.currentEditor.string ?: self.field.stringValue;
+  const BOOL deleting = text.length < _lastLength;
+  _lastLength = text.length;
+  if (self.textChanged) {
+    self.textChanged(text, deleting);
+  }
 }
 
 - (void)controlTextDidEndEditing:(NSNotification*)notification {
+  // Away, the page took focus back for the window; the edit goes on.
+  if (_away) {
+    return;
+  }
   [self endEditing];
 }
 
@@ -171,15 +322,16 @@
     }
     return YES;
   }
+  if (command == @selector(moveUp:) || command == @selector(moveDown:)) {
+    if (self.moveSelection) {
+      self.moveSelection(command == @selector(moveUp:) ? -1 : 1);
+    }
+    return YES;
+  }
   if (command != @selector(insertNewline:)) {
     return NO;
   }
-  NSString* text = [textView.string
-      stringByTrimmingCharactersInSet:NSCharacterSet
-                                          .whitespaceAndNewlineCharacterSet];
-  if (!text.length || (self.submitText && self.submitText(text))) {
-    [self endEditing];
-  } else {
+  if (!self.submitSelection || !self.submitSelection()) {
     NSBeep();
   }
   return YES;
@@ -189,7 +341,15 @@
   NSPoint local = [self convertPoint:point fromView:self.superview];
   if (NSPointInRect(local, self.bounds)) {
     const CGFloat y = NSHeight(self.bounds) - local.y;
-    if (y < 44 && local.x < NSWidth(self.bounds) - 126) {
+    // Beside the sidebar only the suggestions take clicks.
+    if (local.x >= self.sidebarWidth &&
+        !(self.editor && NSPointInRect(NSMakePoint(local.x, y), self.panelRect)) &&
+        !(self.editor && NSPointInRect(local, self.editor.frame))) {
+      return nil;
+    }
+    // The toolbar row's empty space drags the window; its buttons (the last
+    // 126 points of the row) don't.
+    if (y < 44 && local.x < self.sidebarWidth - 126) {
       return self;
     }
   }
@@ -209,6 +369,30 @@
   return NO;
 }
 
+@end
+
+// The window's ground under the sidebar, below GPUI: the same as
+// BrowserView's when docked, and over the page while the sidebar comes out
+// over it. Never takes clicks.
+@interface SteadSidebarGroundView : NSView
+@end
+
+@implementation SteadSidebarGroundView
+- (instancetype)initWithFrame:(NSRect)frame {
+  if ((self = [super initWithFrame:frame])) {
+    self.wantsLayer = YES;
+    self.layer.backgroundColor =
+        [NSColor colorWithSRGBRed:22 / 255.0 green:22 / 255.0 blue:22 / 255.0
+                            alpha:1]
+            .CGColor;
+    self.autoresizingMask = NSViewHeightSizable;
+  }
+  return self;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  return nil;
+}
 @end
 
 // The window's leading edge while the sidebar is away: the pointer entering
@@ -423,6 +607,15 @@ struct ObjCStorage {
   SteadSidebarEdgeView* __strong edge = nil;
   SteadSidebarCornersView* __strong corners = nil;
   SteadSidebarClock* __strong clock = nil;
+  SteadSidebarGroundView* __strong ground = nil;
+  // Ends an edit on a click outside the field and its suggestions.
+  id __strong mouse_monitor = nil;
+  // Suggestions' favicons: ids by page, and those delivered to the shell.
+  // Apart from tab ids (int32 handles).
+  std::map<GURL, uint64_t> icon_ids;
+  std::set<uint64_t> icons_loaded;
+  uint64_t next_icon = uint64_t{1} << 40;
+  base::CancelableTaskTracker icon_tracker;
   // A CADisplayLink on macOS 14 and later, else an NSTimer.
   id __strong ticker = nil;
   CFTimeInterval last_tick = 0;
@@ -561,10 +754,52 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
   browser_view_->SetBackground(
       views::CreateSolidBackground(SkColorSetRGB(22, 22, 22)));
   auto weak = weak_factory_.GetWeakPtr();
-  objc_->container.submitText = ^BOOL(NSString* text) {
-    return weak && weak->submit &&
-           weak->submit.Run(base::SysNSStringToUTF16(text));
+  // The ground under the sidebar only: beside it, while the suggestions
+  // span the page, the page shows.
+  objc_->container.layer.backgroundColor = NSColor.clearColor.CGColor;
+  objc_->ground = [[SteadSidebarGroundView alloc]
+      initWithFrame:NSMakeRect(0, 0, width_,
+                               NSHeight(objc_->container.bounds))];
+  [objc_->container addSubview:objc_->ground
+                    positioned:NSWindowBelow
+                    relativeTo:nil];
+  objc_->container.sidebarWidth = width_;
+  objc_->container.textChanged = ^(NSString* text, BOOL deleting) {
+    if (weak && weak->omnibox_) {
+      weak->omnibox_->Update(base::SysNSStringToUTF16(text), deleting);
+    }
   };
+  objc_->container.moveSelection = ^BOOL(NSInteger delta) {
+    return weak && weak->omnibox_ &&
+           weak->omnibox_->Move(static_cast<int>(delta));
+  };
+  objc_->container.submitSelection = ^BOOL {
+    if (!weak || !weak->omnibox_) {
+      return NO;
+    }
+    const int selected = weak->omnibox_->selected();
+    return weak->OpenSuggestion(selected >= 0 ? selected : 0);
+  };
+  objc_->container.editingEnded = ^{
+    if (weak) {
+      weak->OnEditingEnded();
+    }
+  };
+  SteadSidebarContainerView* container = objc_->container;
+  objc_->mouse_monitor = [NSEvent
+      addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown |
+                                           NSEventMaskRightMouseDown
+                                   handler:^NSEvent*(NSEvent* event) {
+                                     if ([container isOutside:event]) {
+                                       // After the click lands where it
+                                       // was meant to.
+                                       dispatch_async(
+                                           dispatch_get_main_queue(), ^{
+                                             [container endEditing];
+                                           });
+                                     }
+                                     return event;
+                                   }];
   objc_->container.restorePageFocus = ^{
     if (weak) {
       auto* tab = weak->browser_->GetTabStripModel()->GetActiveWebContents();
@@ -649,12 +884,21 @@ void SteadSidebarHost::Place() {
   // The sidebar's leading edge: 0 in place, its width off the window.
   const int sidebar_x = static_cast<int>(std::lround(-width_ * (1 - shown)));
   const bool out = visible_ && shown > 0.001;
+  const int sidebar_width = std::min(width_, client_.width());
   if (out) {
-    native_host_->SetBoundsRect(gfx::Rect(client_.x() + sidebar_x, client_.y(),
-                                          std::min(width_, client_.width()),
-                                          client_.height()));
+    // As wide as the page while the address field's suggestions are open.
+    native_host_->SetBoundsRect(
+        gfx::Rect(client_.x() + sidebar_x, client_.y(),
+                  panel_open_ ? client_.width() : sidebar_width,
+                  client_.height()));
   }
   native_host_->SetVisible(out);
+  SteadSidebarContainerView* container = objc_->container;
+  container.sidebarWidth = sidebar_width;
+  // The suggestions' width; the shell draws them the same.
+  container.editorWidth = std::min(560, client_.width() - 16);
+  objc_->ground.frame =
+      NSMakeRect(0, 0, sidebar_width, NSHeight(container.bounds));
 
   NSView* superview = objc_->container.superview;
   views::Widget* widget = browser_view_->GetWidget();
@@ -780,12 +1024,9 @@ void SteadSidebarHost::Tick() {
     moving = false;
   }
   if (starting && moving) {
-    // Over the page while it comes out: above whatever the page added since.
+    // Over the page while it comes out.
+    BringToFront();
     NSView* superview = objc_->container.superview;
-    NSArray* front = @[ objc_->container, objc_->corners ?: objc_->container,
-                        objc_->edge ?: objc_->container ];
-    [superview sortSubviewsUsingFunction:FrontLast
-                                 context:(__bridge void*)front];
     NSView* source = superview ?: objc_->container;
     if (@available(macOS 14.0, *)) {
       CADisplayLink* link =
@@ -851,13 +1092,169 @@ void SteadSidebarHost::FocusAddress(const std::u16string& text) {
   if (!active_ || !shell_id_) {
     return;
   }
-  if (collapsed_ || NSWidth(objc_->container.bounds) < kMinSidebarWidth) {
+  if (collapsed_) {
     focus_after_layout_ = true;
     SetCollapsed(false);
     browser_view_->InvalidateLayout();
     return;
   }
-  [objc_->container editAddress:base::SysUTF16ToNSString(text)];
+  content::WebContents* const contents =
+      browser_->GetTabStripModel()->GetActiveWebContents();
+  const GURL url = contents ? contents->GetVisibleURL() : GURL();
+  // On a search engine's results, the query to edit, not its address.
+  std::u16string field = text;
+  std::u16string engine;
+  std::u16string terms;
+  if (SearchTerms(url, &engine, &terms)) {
+    field = terms;
+  }
+  if (!omnibox_) {
+    omnibox_ = std::make_unique<SteadOmnibox>(
+        browser_->GetProfile(),
+        base::BindRepeating(&SteadSidebarHost::OnOmniboxChanged,
+                            weak_factory_.GetWeakPtr()));
+  }
+  // The sidebar spans the page, for the suggestions to open over it.
+  panel_open_ = true;
+  Place();
+  BringToFront();
+  [objc_->container editAddress:base::SysUTF16ToNSString(field)];
+  omnibox_->Begin(url, contents ? contents->GetTitle() : std::u16string(),
+                  field);
+}
+
+void SteadSidebarHost::OnOmniboxChanged() {
+  SteadSidebarContainerView* container = objc_ ? objc_->container : nil;
+  if (omnibox_ && omnibox_->editing() && container.field) {
+    size_t completion = 0;
+    const std::u16string text = omnibox_->FieldText(&completion);
+    [container setFieldText:base::SysUTF16ToNSString(text)
+                 completion:completion];
+  }
+  ScheduleSync();
+}
+
+void SteadSidebarHost::OnEditingEnded() {
+  if (omnibox_) {
+    omnibox_->End();
+  }
+  // Without suggestions shown there is nothing to wait for.
+  if (objc_ && NSIsEmptyRect(objc_->container.panelRect)) {
+    panel_open_ = false;
+    Place();
+  }
+}
+
+bool SteadSidebarHost::OpenSuggestion(int index) {
+  const AutocompleteMatch* match = omnibox_ ? omnibox_->MatchAt(index) : nullptr;
+  if (!match || !match->destination_url.is_valid()) {
+    return false;
+  }
+  const GURL url = match->destination_url;
+  const ui::PageTransition transition = match->transition;
+  const bool open_tab =
+      match->has_tab_match.value_or(false) ||
+      match->type == omnibox::AutocompleteMatchType::kOpenTab;
+  [objc_->container endEditing];
+
+  TabStripModel* const model = browser_->GetTabStripModel();
+  if (open_tab) {
+    for (int i = 0; i < model->count(); ++i) {
+      content::WebContents* const contents = model->GetWebContentsAt(i);
+      if (contents && (contents->GetLastCommittedURL() == url ||
+                       contents->GetVisibleURL() == url)) {
+        model->ActivateTabAt(
+            i, TabStripUserGestureDetails(
+                   TabStripUserGestureDetails::GestureType::kOther));
+        contents->Focus();
+        return true;
+      }
+    }
+  }
+  content::WebContents* const contents = model->GetActiveWebContents();
+  if (!contents) {
+    return true;
+  }
+  contents->OpenURL(
+      content::OpenURLParams(url, content::Referrer(),
+                             WindowOpenDisposition::kCurrentTab, transition,
+                             /*is_renderer_initiated=*/false),
+      /*navigation_handle_callback=*/{});
+  contents->Focus();
+  return true;
+}
+
+uint64_t SteadSidebarHost::SuggestionIcon(const GURL& url) {
+  if (!api_ || !api_->favicon || !url.is_valid()) {
+    return 0;
+  }
+  if (auto it = objc_->icon_ids.find(url); it != objc_->icon_ids.end()) {
+    return objc_->icons_loaded.contains(it->second) ? it->second : 0;
+  }
+  // Enough for any session's suggestions; past it, glyphs.
+  if (objc_->icon_ids.size() >= 512) {
+    return 0;
+  }
+  favicon::FaviconService* const service = FaviconServiceFactory::GetForProfile(
+      browser_->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
+  if (!service) {
+    return 0;
+  }
+  const uint64_t id = objc_->next_icon++;
+  objc_->icon_ids[url] = id;
+  service->GetFaviconImageForPageURL(
+      url,
+      base::BindOnce(
+          [](base::WeakPtr<SteadSidebarHost> host, uint64_t id,
+             const favicon_base::FaviconImageResult& result) {
+            if (!host || !host->shell_id_ || !host->api_ ||
+                result.image.IsEmpty()) {
+              return;
+            }
+            SendIcon(host->api_->favicon, host->shell_id_, id, result.image);
+            host->objc_->icons_loaded.insert(id);
+            host->last_json_.clear();
+            host->ScheduleSync();
+          },
+          weak_factory_.GetWeakPtr(), id),
+      &objc_->icon_tracker);
+  return 0;
+}
+
+bool SteadSidebarHost::SearchTerms(const GURL& url,
+                                   std::u16string* engine,
+                                   std::u16string* terms) const {
+  if (!url.SchemeIsHTTPOrHTTPS()) {
+    return false;
+  }
+  TemplateURLService* const service =
+      TemplateURLServiceFactory::GetForProfile(browser_->GetProfile());
+  if (!service || !service->loaded()) {
+    if (service) {
+      service->Load();
+    }
+    return false;
+  }
+  const TemplateURL* const template_url =
+      service->GetTemplateURLForHost(std::string(url.host()));
+  if (!template_url ||
+      !template_url->ExtractSearchTermsFromURL(
+          url, service->search_terms_data(), terms) ||
+      terms->empty()) {
+    return false;
+  }
+  *engine = template_url->short_name();
+  return true;
+}
+
+void SteadSidebarHost::BringToFront() {
+  NSView* superview = objc_ ? objc_->container.superview : nil;
+  if (!superview) {
+    return;
+  }
+  NSArray* front = @[ objc_->container, objc_->corners ?: objc_->container,
+                      objc_->edge ?: objc_->container ];
+  [superview sortSubviewsUsingFunction:FrontLast context:(__bridge void*)front];
 }
 
 void SteadSidebarHost::Shutdown() {
@@ -889,6 +1286,11 @@ void SteadSidebarHost::TearDown(bool relayout) {
     [NSEvent removeMonitor:objc_->key_monitor];
     objc_->key_monitor = nil;
   }
+  if (objc_ && objc_->mouse_monitor) {
+    [NSEvent removeMonitor:objc_->mouse_monitor];
+    objc_->mouse_monitor = nil;
+  }
+  omnibox_.reset();
   if (objc_) {
     [objc_->ticker invalidate];
     objc_->ticker = nil;
@@ -1071,6 +1473,55 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     if (content::WebContents* const contents = active->GetContents()) {
       snapshot.can_go_back = contents->GetController().CanGoBack();
       snapshot.can_go_forward = contents->GetController().CanGoForward();
+      std::u16string engine;
+      std::u16string terms;
+      if (SearchTerms(contents->GetVisibleURL(), &engine, &terms)) {
+        snapshot.search_engine = base::UTF16ToUTF8(engine);
+        snapshot.search_terms = base::UTF16ToUTF8(terms);
+      }
+    }
+  }
+  if (omnibox_ && omnibox_->editing()) {
+    snapshot.editing = true;
+    snapshot.highlighted = omnibox_->selected();
+    const std::string engine = base::UTF16ToUTF8(omnibox_->EngineName());
+    // Addresses without the scheme and "www.", as the field shows them.
+    const auto tidy = [](std::u16string text) {
+      for (std::u16string_view prefix : {u"https://", u"http://", u"www."}) {
+        if (text.starts_with(prefix)) {
+          text.erase(0, prefix.size());
+        }
+      }
+      if (text.ends_with(u"/")) {
+        text.pop_back();
+      }
+      return base::UTF16ToUTF8(text);
+    };
+    const AutocompleteResult& result = omnibox_->result();
+    for (size_t i = 0; i < std::min<size_t>(result.size(), 8); ++i) {
+      const AutocompleteMatch& match = result.match_at(i);
+      SuggestionSnapshot row;
+      if (AutocompleteMatch::IsSearchType(match.type)) {
+        row.kind = match.type == omnibox::AutocompleteMatchType::kSearchHistory
+                       ? "history"
+                       : "search";
+        row.title = base::UTF16ToUTF8(match.contents);
+        row.hint = engine.empty() ? "Search" : "Search " + engine;
+      } else {
+        const bool open_tab =
+            match.has_tab_match.value_or(false) ||
+            match.type == omnibox::AutocompleteMatchType::kOpenTab;
+        row.kind = open_tab ? "tab" : "url";
+        if (match.description.empty()) {
+          row.title = tidy(match.contents);
+        } else {
+          row.title = base::UTF16ToUTF8(match.description);
+          row.detail = tidy(match.contents);
+        }
+        row.hint = open_tab ? "Switch to Tab" : "Open";
+        row.icon = SuggestionIcon(match.destination_url);
+      }
+      snapshot.suggestions.push_back(std::move(row));
     }
   }
   return snapshot;
@@ -1125,7 +1576,9 @@ void SteadSidebarHost::HandleAction(std::string action,
                                        : nullptr;
   };
 
-  if (*type != ActionType::kOmnibox && *type != ActionType::kWidth) {
+  if (*type != ActionType::kOmnibox && *type != ActionType::kWidth &&
+      *type != ActionType::kSuggestion &&
+      *type != ActionType::kOmniboxPanel) {
     [objc_->container endEditing];
   }
   switch (*type) {
@@ -1265,6 +1718,26 @@ void SteadSidebarHost::HandleAction(std::string action,
       if (editable && pinned && model->ContainsIndex(index) &&
           !model->GetTabAtIndex(index)->IsSplit()) {
         model->SetTabPinned(index, *pinned);
+      }
+      return;
+    }
+    case ActionType::kSuggestion: {
+      if (const std::optional<int> index = ParseIndex(value)) {
+        OpenSuggestion(*index);
+      }
+      return;
+    }
+    case ActionType::kOmniboxPanel: {
+      const std::optional<PanelRect> rect = ParsePanelRect(value);
+      if (!rect) {
+        return;
+      }
+      objc_->container.panelRect =
+          NSMakeRect(rect->x, rect->y, rect->width, rect->height);
+      // Closed: the sidebar narrows again once the shell has drawn it so.
+      if (rect->width <= 0 && !(omnibox_ && omnibox_->editing())) {
+        panel_open_ = false;
+        Place();
       }
       return;
     }
