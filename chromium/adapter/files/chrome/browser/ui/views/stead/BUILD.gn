@@ -99,6 +99,8 @@ source_set("stead") {
     "//components/favicon_base",
     "//components/bookmarks/browser",
     "//components/bookmarks/common",
+    "//components/component_updater",
+    "//components/update_client",
     "//components/download/content/public",
     "//components/download/public/common:public",
     "//components/history/core/browser",

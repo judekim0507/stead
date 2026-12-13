@@ -10,7 +10,9 @@
 #include <utility>
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
@@ -23,6 +25,10 @@
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/content_settings_utils.h"
+#include "components/component_updater/component_updater_service.h"
+#include "components/component_updater/pref_names.h"
+#include "components/prefs/pref_service.h"
+#include "components/update_client/update_client_errors.h"
 #include "components/url_formatter/url_fixer.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/gurl.h"
@@ -82,6 +88,10 @@ constexpr BooleanPref kBooleans[] = {
     {"revoke_unused", "safety_hub.unused_site_permissions_revocation.enabled"},
 };
 
+// Google's Widevine module, which plays copy-protected media. Stead fetches
+// it from Google only when asked; see component_updater_service.cc.
+constexpr char kWidevineId[] = "oimompecagnajdejgnnjijobebaeigek";
+
 const char* Name(ContentSetting setting) {
   switch (setting) {
     case CONTENT_SETTING_ALLOW:
@@ -131,6 +141,7 @@ class Sites : public Section, public content_settings::Observer {
     observation_.Observe(map_.get());
     Watch({prefs::kPluginsAlwaysOpenPdfExternally, prefs::kEnableEncryptedMedia,
            "safety_hub.unused_site_permissions_revocation.enabled"});
+    WatchLocal({prefs::kSteadWidevineAllowed});
   }
 
   bool Set(std::string_view key, const base::Value& value) override {
@@ -177,6 +188,8 @@ class Sites : public Section, public content_settings::Observer {
     }
     out.Set("sites", std::move(sites));
     AddBooleans(prefs(), kBooleans, out);
+    out.Set("widevine_version", WidevineVersion());
+    out.Set("widevine_installing", installing_);
   }
 
   bool Command(std::string_view name,
@@ -188,6 +201,10 @@ class Sites : public Section, public content_settings::Observer {
     }
     if (name == "site_origin_set") {
       OriginSet(value, reply);
+      return true;
+    }
+    if (name == "widevine_install") {
+      InstallWidevine();
       return true;
     }
     if (name != "site_default" && name != "site_set") {
@@ -236,6 +253,48 @@ class Sites : public Section, public content_settings::Observer {
   }
 
  private:
+  // The installed Widevine version, or "" when there is none yet.
+  static std::string WidevineVersion() {
+    component_updater::ComponentUpdateService* updater =
+        g_browser_process->component_updater();
+    if (!updater) {
+      return std::string();
+    }
+    for (const component_updater::ComponentInfo& info :
+         updater->GetComponents()) {
+      if (info.id == kWidevineId && info.version.IsValid() &&
+          info.version.components()[0] > 0) {
+        return info.version.GetString();
+      }
+    }
+    return std::string();
+  }
+
+  // Lets the updater fetch Widevine from Google, from now on, and fetches it.
+  void InstallWidevine() {
+    component_updater::ComponentUpdateService* updater =
+        g_browser_process->component_updater();
+    if (!updater || installing_) {
+      return;
+    }
+    local_state()->SetBoolean(prefs::kSteadWidevineAllowed, true);
+    installing_ = true;
+    changed().Run();
+    component_updater::SteadFetchWidevine(
+        updater,
+        base::BindOnce(&Sites::OnWidevine, weak_factory_.GetWeakPtr()));
+  }
+
+  void OnWidevine(update_client::Error error) {
+    installing_ = false;
+    const bool ok = !WidevineVersion().empty();
+    emit().Run(base::DictValue()
+                   .Set("event", "widevine_installed")
+                   .Set("ok", ok)
+                   .Set("error", static_cast<int>(error)));
+    changed().Run();
+  }
+
   // "example.com" or "https://example.com/page" to its origin's URL.
   static GURL OriginURL(const base::Value& value) {
     const base::DictValue* dict = value.GetIfDict();
@@ -323,6 +382,8 @@ class Sites : public Section, public content_settings::Observer {
   raw_ptr<HostContentSettingsMap> map_;
   base::ScopedObservation<HostContentSettingsMap, content_settings::Observer>
       observation_{this};
+  bool installing_ = false;
+  base::WeakPtrFactory<Sites> weak_factory_{this};
 };
 
 }  // namespace

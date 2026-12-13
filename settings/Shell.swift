@@ -87,7 +87,8 @@ enum Page: String, CaseIterable, Identifiable {
             ["permissions", "site settings", "location", "camera", "microphone", "notifications",
              "javascript", "images", "pop-ups", "popups", "sound", "clipboard", "usb", "bluetooth",
              "midi", "ads", "downloads", "sensors", "website data", "storage", "pdf",
-             "link handlers", "mailto", "protocol", "popups to tabs", "beforeunload", "leave page"] + SiteKind.all.map { $0.title.lowercased() }
+             "link handlers", "mailto", "protocol", "popups to tabs", "beforeunload", "leave page",
+             "protected content", "drm", "widevine", "netflix", "spotify"] + SiteKind.all.map { $0.title.lowercased() }
         case .passwords:
             ["passwords", "sign in", "username", "login", "never saved", "passkeys", "import",
              "export", "csv", "checkup", "weak", "reused", "leaked"]

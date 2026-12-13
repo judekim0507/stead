@@ -179,6 +179,9 @@ struct SitesPage: View {
                     title: "Protected content",
                     detail: "Lets sites play copy-protected video and music, like Netflix and Spotify.",
                     path: \.protectedContent, key: "protected_content")
+                if store.state.protectedContent {
+                    WidevineRow()
+                }
                 ToggleRow(
                     title: "Remove permissions from unused sites",
                     detail: "Sites you haven’t visited in a while lose what you allowed them.",
@@ -731,5 +734,41 @@ struct HandlersPage: View {
 
     private func fields(_ handler: Snapshot.Handler) -> [String: Any] {
         ["protocol": handler.protocol, "url": handler.url]
+    }
+}
+
+/// Google’s Widevine module, which protected content needs. Stead downloads it
+/// from Google only once asked, then keeps just that module up to date.
+struct WidevineRow: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        let version = store.state.widevineVersion
+        let installing = store.state.widevineInstalling
+        if version.isEmpty {
+            LabeledContent {
+                Button(installing ? "Downloading…" : "Download") {
+                    store.widevineFailed = false
+                    store.command("widevine_install")
+                }
+                .disabled(installing)
+            } label: {
+                Labelled(
+                    title: "Widevine",
+                    detail: store.widevineFailed && !installing
+                        ? "Couldn’t download it. Check your connection and try again."
+                        : "Protected content needs Google’s Widevine module. Stead downloads it from Google, then checks Google only for its updates.")
+            }
+        } else {
+            LabeledContent {
+                Text(version)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            } label: {
+                Labelled(
+                    title: "Widevine",
+                    detail: "Installed. Stead checks Google only for this module’s updates.")
+            }
+        }
     }
 }

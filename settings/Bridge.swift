@@ -280,6 +280,8 @@ struct Snapshot: Codable {
     var pdfExternal = false
     var protectedContent = true
     var revokeUnused = false
+    var widevineVersion = ""
+    var widevineInstalling = false
     struct Handler: Codable, Hashable {
         var `protocol`: String
         var url: String
@@ -393,6 +395,8 @@ final class Store: ObservableObject {
     @Published var bookmarksChanged = 0
     /// When extensions were last checked for updates from this window.
     @Published var extensionsChecked: Date?
+    /// Set when a Widevine download didn’t give a module.
+    @Published var widevineFailed = false
     /// How the last bookmark export went.
     @Published var bookmarksExported: Exported?
     struct Exported: Equatable {
@@ -475,6 +479,8 @@ final class Store: ObservableObject {
             cleared += 1
         case "extensions_updated":
             extensionsChecked = Date()
+        case "widevine_installed":
+            widevineFailed = !(event["ok"] as? Bool ?? false)
         case "extension_load_failed":
             extensionError = event["error"] as? String ?? "The extension didn’t load."
         case "reset":
