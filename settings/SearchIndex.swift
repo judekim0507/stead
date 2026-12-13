@@ -75,7 +75,7 @@ extension SettingEntry {
         "javascript": ["js", "scripts"],
         "cookies": ["third party cookies", "tracking", "site data"],
         "ads": ["advertising", "adblock"],
-        "sound": ["mute", "audio", "autoplay"],
+        "sound": ["mute", "audio", "autoplay", "autoplay videos"],
         "clipboard": ["copy", "paste"],
         "downloads": ["multiple downloads"],
         "insecure_content": ["mixed content", "http"],
@@ -131,8 +131,8 @@ extension SettingEntry {
         e(.search, "Site Search", "Type a shortcut, then Tab, to search a site.", section: "Site Search", ["keyword", "tab to search", "shortcut", "site search"]),
 
         // Privacy
-        e(.privacy, "Third-party cookies", section: "Tracking", ["cookies", "cross site tracking", "block cookies", "tracking"]),
-        e(.privacy, "Ask sites not to track you", section: "Tracking", ["do not track", "dnt", "gpc"]),
+        e(.privacy, "Third-party cookies", section: "Tracking", ["cookies", "cross site tracking", "block cookies", "tracking", "trackers"]),
+        e(.privacy, "Ask sites not to track you", section: "Tracking", ["do not track", "dnt", "gpc", "tracking"]),
         e(.privacy, "Tell sites the page you came from", section: "Tracking", ["referrer", "referer", "referral"]),
         e(.privacy, "Clear cookies when you quit", section: "Tracking", ["delete cookies on exit", "session cookies", "clear on exit"]),
         e(.privacy, "Preload pages", section: "Tracking", ["prefetch", "preload", "prerender", "speed"]),
@@ -174,7 +174,7 @@ extension SettingEntry {
 
         // Autofill
         e(.autofill, "Fill in addresses", section: "Addresses", ["address", "shipping", "phone", "email", "forms", "autofill"]),
-        e(.autofill, "Fill in payment methods", section: "Payment Methods", ["credit card", "cards", "payment", "autofill"]),
+        e(.autofill, "Fill in payment methods", section: "Payment Methods", ["credit card", "cards", "payment", "autofill", "remember cards", "save cards"]),
         e(.autofill, "Ask for Touch ID before filling a card", section: "Payment Methods", ["touch id", "biometric", "reauth"]),
         e(.autofill, "Save security codes", section: "Payment Methods", ["cvc", "cvv"]),
         e(.autofill, "Let sites check for saved cards", section: "Payment Methods", ["payment request", "can make payment"]),
@@ -246,9 +246,16 @@ enum SettingsSearch {
             .joined(separator: " ")
     }
 
+    private static let endings: Set<String> = ["s", "es", "ing", "ed", "er", "ers"]
+
     private static let ignored: Set<String> = [
         "a", "an", "the", "to", "my", "please", "how", "do", "i", "change", "set", "turn", "on", "off",
         "where", "is", "in", "of", "for", "settings", "setting",
+        // Asked as a question or a wish: "stop sites tracking me".
+        "stop", "me", "make", "are", "can", "want", "disable", "enable", "allow", "access", "what",
+        "does", "get", "use", "with", "from", "be", "it", "and", "or", "sites", "site", "websites",
+        "website", "browser", "stead", "chrome", "every", "all", "any", "when", "why", "should",
+        "show", "see", "view", "find", "manage", "edit",
     ]
 
     /// Settings, then the things you have: extensions by name.
@@ -300,18 +307,26 @@ enum SettingsSearch {
     static func search(_ query: String, in entries: [SettingEntry] = SettingEntry.all) -> [Result] {
         let query = normalized(query)
         guard !query.isEmpty else { return [] }
+        let core = query.split(separator: " ").filter { !ignored.contains(String($0)) }.joined(separator: " ")
         var results: [Result] = []
         for entry in entries {
             // A setting beats the page that holds it, for the same words.
             // unless the page is what was typed.
+            let experiment = entry.page == .experiments && !entry.isPage
             var score = Self.score(entry, query: query)
+            // "allow camera" is a search for Camera. Only its name, said
+            // exactly, counts in full. Experiments go by what was typed.
+            if core != query, !core.isEmpty, !experiment {
+                let bare = Self.score(entry, query: core)
+                score = max(score, (bare >= 950 ? bare : min(bare, 800)) - 50)
+            }
             if entry.isPage && score < 950 { score -= 150 }
             // Experiments come after real settings, and only by name.
-            if entry.page == .experiments && !entry.isPage {
+            if experiment {
                 score = score >= 500 ? score - 400 : 0
             }
             if score > 0 {
-                results.append(Result(entry: entry, score: score, term: term(entry, query: query)))
+                results.append(Result(entry: entry, score: score, term: term(entry, query: core.isEmpty ? query : core)))
             }
         }
         // Stable: ties keep the order pages appear in.
@@ -418,12 +433,18 @@ enum SettingsSearch {
         let own = ([title] + terms).flatMap { $0.split(separator: " ").map(String.init) }
         let detail = normalized(entry.detail ?? "").split(separator: " ").map(String.init)
         let context = normalized(entry.breadcrumb).split(separator: " ").map(String.init)
-        func has(_ word: String, _ list: [String]) -> Bool { list.contains { $0.hasPrefix(word) } }
+        // "tracking" finds "track", "passwords" finds "password".
+        func has(_ word: String, _ list: [String]) -> Bool {
+            list.contains {
+                $0.hasPrefix(word) || ($0.count >= 4 && word.hasPrefix($0)
+                    && endings.contains(String(word.dropFirst($0.count))))
+            }
+        }
         let ownCount = words.filter { has($0, own) }.count
         let detailCount = words.filter { has($0, detail) }.count
-        guard ownCount + detailCount > 0,
-              words.allSatisfy({ has($0, own) || has($0, detail) || has($0, context) })
-        else { return 0 }
-        return 200 + 200 * ownCount / words.count + 60 * detailCount / words.count
+        // A longer question may carry one word nothing explains.
+        let unexplained = words.filter { !(has($0, own) || has($0, detail) || has($0, context)) }.count
+        guard ownCount > 0 || detailCount > 0, unexplained <= (words.count >= 3 ? 1 : 0) else { return 0 }
+        return 200 + 200 * ownCount / words.count + 60 * detailCount / words.count - 80 * unexplained
     }
 }

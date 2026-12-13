@@ -94,7 +94,7 @@ enum Page: String, CaseIterable, Identifiable {
              "link handlers", "mailto", "protocol", "popups to tabs", "beforeunload", "leave page",
              "protected content", "drm", "widevine", "netflix", "spotify"] + SiteKind.all.map { $0.title.lowercased() }
         case .passwords:
-            ["passwords", "sign in", "username", "login", "never saved", "passkeys", "import",
+            ["passwords", "saved passwords", "logins", "sign in", "username", "login", "never saved", "passkeys", "import",
              "export", "csv", "checkup", "weak", "reused", "leaked"]
         case .autofill:
             ["autofill", "addresses", "payment", "cards", "credit card", "phone", "email",
