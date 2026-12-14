@@ -191,8 +191,15 @@ struct SettingsView: View {
         }
         .ignoresSafeArea()
         .background {
-            // ⌘F goes to the search field, as in System Settings.
-            Button("Search") { searching = true }
+            // ⌘F goes to the search field, as in System Settings; on a
+            // list page, to the list's own, as in Safari's History.
+            Button("Search") {
+                if query.isEmpty, [.history, .downloads, .bookmarks].contains(store.page) {
+                    NotificationCenter.default.post(name: FilterField.focus, object: nil)
+                } else {
+                    searching = true
+                }
+            }
                 .keyboardShortcut("f")
                 .hidden()
         }

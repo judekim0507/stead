@@ -389,6 +389,8 @@ struct FilterField: View {
     /// like History filters the list rather than searching settings.
     var takesFocus = false
     @FocusState private var focused: Bool
+    /// ⌘F, on a page whose field takes the keyboard.
+    static let focus = Notification.Name("SteadFilterFieldFocus")
 
     var body: some View {
         HStack(spacing: 6) {
@@ -405,6 +407,9 @@ struct FilterField: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: FilterField.focus)) { _ in
+            if takesFocus { focused = true }
         }
         .onAppear {
             guard takesFocus else { return }
