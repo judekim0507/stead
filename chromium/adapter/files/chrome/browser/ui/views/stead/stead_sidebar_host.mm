@@ -154,6 +154,8 @@
   // Focus taken back recently, against a tug of war with Chromium.
   NSUInteger _refocuses;
   CFTimeInterval _refocusWindow;
+  // The sidebar's strip, to tell the shell when the pointer leaves it.
+  NSTrackingArea* _sidebarArea;
 }
 @synthesize field = _field;
 @synthesize editor = _editor;
@@ -179,6 +181,58 @@
     self.accessibilityLabel = @"Sidebar";
   }
   return self;
+}
+
+- (void)setSidebarWidth:(CGFloat)width {
+  if (_sidebarWidth == width) {
+    return;
+  }
+  _sidebarWidth = width;
+  [self updateTrackingAreas];
+}
+
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  if (_sidebarArea) {
+    [self removeTrackingArea:_sidebarArea];
+  }
+  _sidebarArea = [[NSTrackingArea alloc]
+      initWithRect:NSMakeRect(0, 0, self.sidebarWidth, NSHeight(self.bounds))
+           options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp
+             owner:self
+          userInfo:nil];
+  [self addTrackingArea:_sidebarArea];
+}
+
+// The shell's view spans the page too, but the page sits over it and takes
+// the pointer's moves there, so a quick flick from a sidebar button into the
+// page left the shell's last move on the button and its hover stuck. When the
+// pointer leaves the sidebar, the shell is told where it went.
+- (void)mouseExited:(NSEvent*)event {
+  if (event.trackingArea != _sidebarArea) {
+    [super mouseExited:event];
+    return;
+  }
+  // A drag (a tab dragged out over the page) carries its own moves.
+  if (NSEvent.pressedMouseButtons) {
+    return;
+  }
+  NSEvent* moved = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                      location:event.locationInWindow
+                                 modifierFlags:event.modifierFlags
+                                     timestamp:event.timestamp
+                                  windowNumber:event.windowNumber
+                                       context:nil
+                                   eventNumber:0
+                                    clickCount:0
+                                      pressure:0];
+  // AccessKit subclasses the shell's view at run time.
+  Class shell = NSClassFromString(@"GPUIView");
+  for (NSView* view in self.subviews) {
+    if (shell && [view isKindOfClass:shell]) {
+      [view mouseMoved:moved];
+    }
+  }
 }
 
 // The field's frame: where the shell draws the command bar's text.
