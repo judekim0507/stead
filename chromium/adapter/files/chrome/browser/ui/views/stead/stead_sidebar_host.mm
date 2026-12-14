@@ -2078,6 +2078,8 @@ void SteadSidebarHost::OnOmniboxChanged() {
                                   ? @"Choose a Tab or Enter URL"
                               : omnibox_->searching_tabs()
                                   ? @"Search Tabs"
+                              : browser_->GetProfile()->IsOffTheRecord()
+                                  ? @"Search privately or enter URL"
                                   : @"Search or enter URL"];
   }
   if (!suppress_omnibox_sync_) {
