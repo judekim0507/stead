@@ -7,6 +7,8 @@ mod frame;
 mod glass;
 #[cfg(target_os = "macos")]
 mod host;
+#[cfg(target_os = "linux")]
+mod host_linux;
 mod motion;
 mod script;
 
@@ -67,10 +69,19 @@ impl AssetSource for Assets {
     }
 }
 
+/// Run inside a stand-in host app (`--hosted`) rather than on its own.
+fn hosted() -> bool {
+    std::env::args_os().any(|arg| arg == "--hosted")
+}
+
 pub fn run() {
     #[cfg(target_os = "macos")]
-    if std::env::args_os().any(|arg| arg == "--hosted") {
+    if hosted() {
         return host::run();
+    }
+    #[cfg(target_os = "linux")]
+    if hosted() {
+        return host_linux::run();
     }
 
     gpui_platform::application()
@@ -103,9 +114,10 @@ fn open_browser(cx: &mut App) -> gpui::WindowHandle<browser::Browser> {
     {
         options.macos_window_background = gpui::MacosWindowBackground::Transparent;
     }
-    // Elsewhere GPUI draws the whole window, its frame included.
+    // Elsewhere GPUI draws the whole window, its frame included, unless a
+    // host owns the window.
     #[cfg(not(target_os = "macos"))]
-    {
+    if !hosted() {
         options.window_decorations = Some(gpui::WindowDecorations::Client);
     }
     cx.open_window(options, |_, cx| cx.new(browser::Browser::new))

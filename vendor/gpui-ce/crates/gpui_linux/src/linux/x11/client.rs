@@ -223,6 +223,9 @@ pub struct X11ClientState {
     pub(crate) clipboard: Clipboard,
     pub(crate) clipboard_item: Option<ClipboardItem>,
     pub(crate) xdnd_state: Xdnd,
+    /// For a hosted client: the X window, owned by the embedding app, that
+    /// each new GPUI window is created inside (blue patch).
+    pub(crate) host_parent: Option<Rc<dyn Fn(&WindowParams) -> anyhow::Result<u32>>>,
 }
 
 #[derive(Clone)]
@@ -307,6 +310,38 @@ impl X11ClientStatePtr {
 pub(crate) struct X11Client(pub(crate) Rc<RefCell<X11ClientState>>);
 
 impl X11Client {
+    /// A client whose windows live inside X windows another program owns,
+    /// with that program's loop driving GPUI's (blue patch).
+    pub(crate) fn hosted(
+        parent: impl Fn(&WindowParams) -> anyhow::Result<u32> + 'static,
+    ) -> anyhow::Result<Self> {
+        let client = Self::new()?;
+        client.0.borrow_mut().host_parent = Some(Rc::new(parent));
+        Ok(client)
+    }
+
+    /// The event loop's file descriptor: readable when `dispatch_hosted`
+    /// has work.
+    pub(crate) fn hosted_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd as _;
+        self.0
+            .borrow()
+            .event_loop
+            .as_ref()
+            .map_or(-1, |event_loop| event_loop.as_raw_fd())
+    }
+
+    /// Runs whatever is ready without blocking.
+    pub(crate) fn dispatch_hosted(&self) {
+        let Some(mut event_loop) = self.0.borrow_mut().event_loop.take() else {
+            return;
+        };
+        event_loop
+            .dispatch(Some(Duration::ZERO), &mut self.clone())
+            .log_err();
+        self.0.borrow_mut().event_loop = Some(event_loop);
+    }
+
     pub(crate) fn new() -> anyhow::Result<Self> {
         let event_loop = EventLoop::try_new()?;
 
@@ -519,6 +554,7 @@ impl X11Client {
             last_modifiers_changed_event: Modifiers::default(),
             last_capslock_changed_event: Capslock::default(),
             event_loop: Some(event_loop),
+            host_parent: None,
             loop_handle: handle,
             common,
             last_click: Instant::now(),
@@ -1148,6 +1184,17 @@ impl X11Client {
             Event::XinputButtonPress(event) => {
                 let window = self.get_window(event.event)?;
                 let mut state = self.0.borrow_mut();
+                // No window manager focuses a child window: a click does.
+                if state.host_parent.is_some() {
+                    state
+                        .xcb_connection
+                        .set_input_focus(
+                            xproto::InputFocus::PARENT,
+                            event.event,
+                            x11rb::CURRENT_TIME,
+                        )
+                        .log_err();
+                }
 
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
@@ -1539,6 +1586,10 @@ impl X11Client {
 }
 
 impl LinuxClient for X11Client {
+    fn is_hosted(&self) -> bool {
+        self.0.borrow().host_parent.is_some()
+    }
+
     fn compositor_name(&self) -> &'static str {
         "X11"
     }
@@ -1604,6 +1655,8 @@ impl LinuxClient for X11Client {
         handle: AnyWindowHandle,
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        let host_parent = self.0.borrow().host_parent.clone();
+        let host_parent = host_parent.map(|parent| parent(&params)).transpose()?;
         let mut state = self.0.borrow_mut();
         let parent_window = state
             .keyboard_focused_window
@@ -1645,6 +1698,7 @@ impl LinuxClient for X11Client {
             parent_window,
             supports_xinput_gestures,
             is_bgr,
+            host_parent,
         )?;
         check_reply(
             || "Failed to set XdndAware property",
@@ -1985,6 +2039,9 @@ impl X11ClientState {
         x_window: xproto::Window,
         refresh_rate: Duration,
     ) -> RegistrationToken {
+        if self.host_parent.is_some() {
+            return self.start_hosted_refresh_loop(x_window, refresh_rate);
+        }
         self.loop_handle
             .insert_source(calloop::timer::Timer::immediate(), {
                 move |mut instant, (), client| {
@@ -2015,6 +2072,67 @@ impl X11ClientState {
                 }
             })
             .expect("Failed to initialize window refresh timer")
+    }
+
+    /// The refresh loop on a timerfd: the embedding app's loop only wakes
+    /// for file descriptors, and calloop's timers have none (blue patch).
+    fn start_hosted_refresh_loop(
+        &self,
+        x_window: xproto::Window,
+        refresh_rate: Duration,
+    ) -> RegistrationToken {
+        use std::os::fd::{FromRawFd as _, OwnedFd};
+        let fd = unsafe {
+            libc::timerfd_create(
+                libc::CLOCK_MONOTONIC,
+                libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
+            )
+        };
+        assert!(fd >= 0, "timerfd_create failed");
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let period = libc::timespec {
+            tv_sec: refresh_rate.as_secs() as libc::time_t,
+            tv_nsec: refresh_rate.subsec_nanos() as libc::c_long,
+        };
+        let spec = libc::itimerspec {
+            it_interval: period,
+            it_value: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 1,
+            },
+        };
+        unsafe {
+            use std::os::fd::AsRawFd as _;
+            libc::timerfd_settime(fd.as_raw_fd(), 0, &spec, std::ptr::null_mut());
+        }
+        let source = Generic::new(fd, calloop::Interest::READ, calloop::Mode::Level);
+        self.loop_handle
+            .insert_source(source, move |_, fd, client| {
+                let mut expirations = [0u8; 8];
+                unsafe {
+                    use std::os::fd::AsRawFd as _;
+                    libc::read(fd.as_raw_fd(), expirations.as_mut_ptr().cast(), 8);
+                }
+                let xcb_connection = {
+                    let mut state = client.0.borrow_mut();
+                    let xcb_connection = state.xcb_connection.clone();
+                    if let Some(window) = state.windows.get_mut(&x_window) {
+                        let force_render = std::mem::take(
+                            &mut window.window.state.borrow_mut().force_render_after_recovery,
+                        );
+                        let window = window.window.clone();
+                        drop(state);
+                        window.refresh(RequestFrameOptions {
+                            require_presentation: false,
+                            force_render,
+                        });
+                    }
+                    xcb_connection
+                };
+                client.process_x11_events(&xcb_connection).log_err();
+                Ok(calloop::PostAction::Continue)
+            })
+            .expect("Failed to initialize hosted window refresh timer")
     }
 
     fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {

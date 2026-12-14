@@ -71,3 +71,17 @@ The offscreen fixture checks focus alongside an NSTextView, title and size
 ownership, local mouse positions after resize, and all three teardown paths.
 Run `cargo run -p gpui_ce_macos --example hosted_view` from this vendored
 workspace on macOS. This checks AppKit integration independently of Chromium.
+
+## Hosted X11 windows
+
+On Linux, `gpui_platform::hosted_x11(parent)` returns a platform and a
+`HostedLoop`. Each GPUI window is created as a child of the X window `parent`
+returns, which another program (or another connection in this one) owns.
+`Application::run` returns at once: the embedding app's loop watches
+`HostedLoop::fd()` and calls `HostedLoop::dispatch()` when it is readable.
+Window refreshes tick on a timerfd there, since calloop's timers have no file
+descriptor. A click focuses the child, as no window manager does. The host
+sizes the child; GPUI follows its ConfigureNotify. Wayland has no equivalent.
+
+From Blue, `cargo run -- --hosted` on Linux runs `src/host_linux.rs`, an X11
+stand-in for Chromium that owns the top-level window and the loop.

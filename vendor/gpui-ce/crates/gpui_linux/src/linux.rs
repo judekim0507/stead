@@ -24,6 +24,36 @@ pub(crate) use x11::*;
 
 use std::rc::Rc;
 
+/// An embedding app's handle on a hosted GPUI: watch `fd` and call
+/// `dispatch` when it is readable (blue patch).
+#[cfg(feature = "x11")]
+pub struct HostedLoop(X11Client);
+
+#[cfg(feature = "x11")]
+impl HostedLoop {
+    pub fn fd(&self) -> std::os::fd::RawFd {
+        self.0.hosted_fd()
+    }
+
+    pub fn dispatch(&self) {
+        self.0.dispatch_hosted()
+    }
+}
+
+/// An X11 platform whose windows are children of the X windows `parent`
+/// returns, driven by the embedding app's loop through [HostedLoop]
+/// (blue patch). `Application::run` returns at once.
+#[cfg(feature = "x11")]
+pub fn hosted_x11(
+    parent: impl Fn(&gpui::WindowParams) -> anyhow::Result<u32> + 'static,
+) -> anyhow::Result<(Rc<dyn gpui::Platform>, HostedLoop)> {
+    let client = X11Client::hosted(parent)?;
+    let platform = Rc::new(LinuxPlatform {
+        inner: client.clone(),
+    });
+    Ok((platform, HostedLoop(client)))
+}
+
 /// Returns the default platform implementation for the current OS.
 pub fn current_platform(headless: bool) -> Rc<dyn gpui::Platform> {
     #[cfg(feature = "x11")]
