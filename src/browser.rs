@@ -3952,7 +3952,15 @@ impl Browser {
                     // Full width; the title only makes way while the close
                     // button shows, on hover.
                     .mr(px(room))
-                    .text_color(white(if selected { 0.96 } else { 0.74 }))
+                    // A split shown: its other pane, not the one typing
+                    // goes to, a step back.
+                    .text_color(white(if !selected {
+                        0.74
+                    } else if site.split != 0 && self.selection != Some(id) {
+                        0.8
+                    } else {
+                        0.96
+                    }))
                     .child(site.title.clone()),
             )
             .when(audio, |s| {
