@@ -493,6 +493,19 @@ struct Drag {
     morph: Spring,
     /// Rising from 0 as it lifts off, so it rises rather than pops.
     lift: Spring,
+    /// A split view's other tab, lifted with it: its id, and whether it is
+    /// the upper of the two. A split stays a pair of rows; it never pins.
+    pair: Option<(Id, bool)>,
+}
+
+impl Drag {
+    fn partner(&self) -> Option<Id> {
+        self.pair.map(|(id, _)| id)
+    }
+
+    fn holds(&self, id: Id) -> bool {
+        self.id == id || self.partner() == Some(id)
+    }
 }
 
 /// A rectangle in window coordinates.
@@ -994,8 +1007,22 @@ impl Browser {
         if let Some(mut drag) = self.drag {
             match self.find(drag.id) {
                 Some((zone, index)) if zone == drag.origin.zone => {
-                    drag.origin.index = index;
-                    self.drag = Some(drag);
+                    // A split's pair stays one, or the drag ends.
+                    let pair = drag.pair.map(|(partner, _)| match self.find(partner) {
+                        Some((Zone::Tabs, other)) if other.abs_diff(index) == 1 => {
+                            Some((partner, other < index))
+                        }
+                        _ => None,
+                    });
+                    if pair == Some(None) {
+                        self.drag = None;
+                        self.just_dragged = true;
+                    } else {
+                        drag.pair = pair.flatten();
+                        drag.origin.index =
+                            index - usize::from(drag.pair.is_some_and(|(_, above)| above));
+                        self.drag = Some(drag);
+                    }
                 }
                 _ => {
                     self.drag = None;
@@ -2087,12 +2114,17 @@ impl Browser {
     /// pinned tiles it pins, at the cell nearest its centre; below, it is a
     /// tab, at the row nearest its centre.
     fn target_for(&self, drag: &Drag, grid: Grid) -> Target {
-        let others = |zone: Zone| self.list(zone).len() - usize::from(drag.origin.zone == zone);
-        let rect = self.floating_rect(drag, grid);
+        let lifted = 1 + usize::from(drag.pair.is_some());
+        let others =
+            |zone: Zone| self.list(zone).len() - if drag.origin.zone == zone { lifted } else { 0 };
+        let mut rect = self.floating_rect(drag, grid);
+        if let Some((_, true)) = drag.pair {
+            rect.y -= PITCH;
+        }
         let (cx, cy) = (rect.x + rect.w / 2., rect.y + rect.h / 2.);
         let gb = self.grid_bounds.get();
         let divider = f32::from(gb.origin.y + gb.size.height) + GRID_BOTTOM / 2.;
-        if drag.pointer.1 < divider {
+        if drag.pointer.1 < divider && drag.pair.is_none() {
             // Cells as they will be with the dragged tile among them, not
             // as they are drawn mid-glide.
             let columns = pinned_columns(others(Zone::Pinned) + 1);
@@ -2109,7 +2141,7 @@ impl Browser {
             }
         } else {
             let vb = self.viewport_bounds.get();
-            let top = cy - ROW_HEIGHT / 2.;
+            let top = rect.y + (rect.h - ROW_HEIGHT) / 2.;
             let slot = ((top - f32::from(vb.origin.y) + self.offset - LIST_TOP) / PITCH)
                 .round()
                 .clamp(0., others(Zone::Tabs) as f32);
@@ -2186,8 +2218,17 @@ impl Browser {
         let grid = self.grid();
         let rect = self.item_rect(zone, &self.list(zone)[index], grid);
         let p = (f32::from(event.position.x), f32::from(event.position.y));
+        let list = self.list(zone);
+        let split = list[index].site.split;
+        let pair = [index.wrapping_sub(1), index + 1]
+            .into_iter()
+            .find(|&other| zone == Zone::Tabs && split != 0 && list.get(other).is_some_and(|item| item.site.split == split))
+            .map(|other| (list[other].id, other < index));
+        // A pair's place is its upper row's.
+        let index = index - usize::from(pair.is_some_and(|(_, above)| above));
         let origin = Target { zone, index };
         self.drag = Some(Drag {
+            pair,
             id,
             origin,
             target: origin,
@@ -2251,11 +2292,26 @@ impl Browser {
         self.place_item(drag.target.zone, &mut item, rect, grid);
         item.lift.snap(1.);
         item.lift.set(0.);
+        // A split's other tab lands beside it, where it was carried.
+        let mut items = vec![item];
+        if let Some((partner, above)) = drag.pair
+            && let Some(at) = self.tabs.iter().position(|item| item.id == partner)
+        {
+            let mut other = self.tabs.remove(at);
+            let shift = if above { -PITCH } else { PITCH };
+            self.place_item(Zone::Tabs, &mut other, Rect { y: rect.y + shift, ..rect }, grid);
+            if above {
+                items.insert(0, other);
+            } else {
+                items.push(other);
+            }
+        }
         // Setting down.
         cx.play_haptic_feedback(gpui::HapticFeedbackStyle::LevelChange);
         let list = self.list_mut(drag.target.zone);
         let index = drag.target.index.min(list.len());
-        list.insert(index, item);
+        let count = items.len();
+        list.splice(index..index, items);
         if self.hosted() && !cancel && drag.target != drag.origin {
             let pin = drag.target.zone == Zone::Pinned;
             if drag.origin.zone != drag.target.zone {
@@ -2276,7 +2332,7 @@ impl Browser {
                         .position(|other| other == id)
                 };
                 self.tabs
-                    .get(index + 1)
+                    .get(index + count)
                     .and_then(|next| before(next.id))
                     .or_else(|| {
                         index
@@ -2306,18 +2362,23 @@ impl Browser {
                 .map(|drag| drag.target.index)
         };
         let dragged = drag.map(|drag| drag.id);
+        let lifted = drag.map_or(1, |drag| 1 + usize::from(drag.pair.is_some()));
 
         let tab_gap = gap(Zone::Tabs);
         let mut slot = 0;
-        for item in self.tabs.iter_mut().filter(|item| Some(item.id) != dragged) {
+        for item in self
+            .tabs
+            .iter_mut()
+            .filter(|item| !drag.is_some_and(|drag| drag.holds(item.id)))
+        {
             if tab_gap == Some(slot) {
-                slot += 1;
+                slot += lifted;
             }
             item.y.set(slot as f32);
             slot += 1;
         }
         if tab_gap.is_some_and(|gap| gap >= slot) {
-            slot += 1;
+            slot += lifted;
         }
         self.new_tab_y.set(slot as f32);
 
@@ -2536,9 +2597,13 @@ impl Render for Browser {
         // selection elsewhere has it simply there. Hidden while its tab is
         // lifted.
         let dragged = self.drag.filter(|drag| drag.active).map(|drag| drag.id);
+        let lifted = self.drag.filter(|drag| drag.active);
         let run = self
             .selected_run()
             .filter(|_| self.selection != dragged)
+            .filter(|&(first, last)| {
+                !lifted.is_some_and(|drag| self.tabs[first..=last].iter().any(|item| drag.holds(item.id)))
+            })
             .map(|(first, last)| {
                 let rows = &self.tabs[first..=last];
                 let top = rows.iter().map(|item| row_top(item.y.value));
@@ -2689,8 +2754,9 @@ impl Render for Browser {
         let floating = self
             .drag
             .filter(|drag| drag.active)
-            .and_then(|drag| self.floating(&drag, grid));
-        let dragging = floating.is_some();
+            .map(|drag| self.floating(&drag, grid))
+            .unwrap_or_default();
+        let dragging = !floating.is_empty();
 
         // On macOS no background: the window paints the ground, and the
         // glass shows through where GPUI leaves the sidebar clear. Elsewhere
@@ -3583,14 +3649,14 @@ impl Browser {
             .relative()
             .h(px(height))
             .children(glass_y.map(|span| self.selection_pill(top, bottom, span)))
-            .children(self.split_backdrops(selected, dragged))
+            .children(self.split_backdrops(selected, self.drag.filter(|drag| drag.active)))
             .children(
                 self.tabs
                     .iter()
                     .enumerate()
                     .filter(|(_, item)| {
                         let y = row_top(item.y.value) - self.offset;
-                        Some(item.id) != dragged
+                        !self.drag.is_some_and(|drag| drag.active && drag.holds(item.id))
                             && (!cull || (-2. * PITCH..=viewport + PITCH).contains(&y))
                     })
                     .map(|(index, item)| {
@@ -3635,7 +3701,7 @@ impl Browser {
     fn split_backdrops(
         &self,
         selected: Option<(usize, usize)>,
-        dragged: Option<Id>,
+        drag: Option<Drag>,
     ) -> Vec<AnyElement> {
         let mut panes = Vec::new();
         let mut index = 0;
@@ -3647,7 +3713,7 @@ impl Browser {
             }
             let run = &self.tabs[index..end];
             let chosen = selected.is_some_and(|(a, b)| index <= b && a < end);
-            if run.len() > 1 && !chosen && run.iter().all(|item| Some(item.id) != dragged) {
+            if run.len() > 1 && !chosen && !run.iter().any(|item| drag.is_some_and(|drag| drag.holds(item.id))) {
                 let ys = run.iter().map(|item| row_top(item.y.value));
                 // Drawn a little inside the rows, so two splits in a row
                 // read as two panes.
@@ -3876,14 +3942,26 @@ impl Browser {
 
     /// The lifted item, following the pointer: a tab's row over the list,
     /// a tile over the pinned grid, morphing between the two.
-    fn floating(&self, drag: &Drag, grid: Grid) -> Option<AnyElement> {
-        let item = self
-            .list(drag.origin.zone)
-            .iter()
-            .find(|item| item.id == drag.id)?;
+    fn floating(&self, drag: &Drag, grid: Grid) -> Vec<AnyElement> {
+        let list = self.list(drag.origin.zone);
+        let Some(item) = list.iter().find(|item| item.id == drag.id) else {
+            return Vec::new();
+        };
         let rect = self.floating_rect(drag, grid);
+        let mut cards = vec![self.floating_card(drag, item, rect, "floating")];
+        // A split's other tab, carried beside it.
+        if let Some((partner, above)) = drag.pair
+            && let Some(other) = list.iter().find(|item| item.id == partner)
+        {
+            let y = rect.y + if above { -PITCH } else { PITCH };
+            cards.push(self.floating_card(drag, other, Rect { y, ..rect }, "floating-pair"));
+        }
+        cards
+    }
+
+    fn floating_card(&self, drag: &Drag, item: &Item, rect: Rect, key: &'static str) -> AnyElement {
         let m = drag.morph.value.clamp(0., 1.);
-        let selected = self.selection == Some(drag.id);
+        let selected = self.selection == Some(item.id);
         let lift = drag.lift.value.clamp(0., 1.);
         // From the row's own look (the ground, or its glass when selected)
         // up to lifted. Opaque throughout: it passes over other rows.
@@ -3895,46 +3973,44 @@ impl Browser {
         let icon_size = lerp(16., 18., m);
         let icon_left = lerp(10., (rect.w - icon_size) / 2., m);
         let title_left = 10. + 16. + 10.;
-        Some(
-            div()
-                .id("floating")
-                .absolute()
-                .left(px(rect.x))
-                .top(px(rect.y))
-                .w(px(rect.w))
-                .h(px(rect.h))
-                .rounded(px(lerp(ROW_RADIUS, TILE_RADIUS, m)))
-                .bg(hsla(0., 0., lightness, 1.))
-                .shadow(lifted(lift))
-                .cursor(CursorStyle::ClosedHand)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(icon_left))
-                        .top(px((rect.h - icon_size) / 2.))
-                        .child(favicon(&item.site, icon_size)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(title_left))
-                        .right(px(10.))
-                        .flex()
-                        .items_center()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .overflow_fade(gpui::Edges {
-                            right: px(TITLE_FADE).into(),
-                            ..Default::default()
-                        })
-                        .opacity((1. - m * 2.5).max(0.))
-                        .text_color(white(if selected { 0.96 } else { 0.8 }))
-                        .child(item.site.title.clone()),
-                )
-                .into_any_element(),
-        )
+        div()
+            .id(key)
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.w))
+            .h(px(rect.h))
+            .rounded(px(lerp(ROW_RADIUS, TILE_RADIUS, m)))
+            .bg(hsla(0., 0., lightness, 1.))
+            .shadow(lifted(lift))
+            .cursor(CursorStyle::ClosedHand)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(icon_left))
+                    .top(px((rect.h - icon_size) / 2.))
+                    .child(favicon(&item.site, icon_size)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(title_left))
+                    .right(px(10.))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .overflow_fade(gpui::Edges {
+                        right: px(TITLE_FADE).into(),
+                        ..Default::default()
+                    })
+                    .opacity((1. - m * 2.5).max(0.))
+                    .text_color(white(if selected { 0.96 } else { 0.8 }))
+                    .child(item.site.title.clone()),
+            )
+            .into_any_element()
     }
 
     /// A space beside the current one, sliding in during a swipe: its tabs
