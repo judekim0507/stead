@@ -49,13 +49,14 @@
                    .action(@selector(toggleTouchBarCustomizationPalette:))
 --- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
 +++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
-@@ -578,6 +578,15 @@
+@@ -578,6 +578,16 @@
        break;
      }
      case IDC_TOGGLE_VERTICAL_TABS_COLLAPSE: {
 +      // Stead: the sidebar takes this command, and ⌘S.
 +      if (std::optional<bool> collapsed =
 +              browser_view_->IsSteadSidebarCollapsed()) {
++        result->enable = true;
 +        result->set_hidden_state = true;
 +        result->new_hidden_state = false;
 +        result->new_title =
@@ -65,7 +66,7 @@
        if (auto* vertical_tab_strip_state_controller =
                tabs::VerticalTabStripStateController::From(browser)) {
          result->set_hidden_state = true;
-@@ -678,6 +687,11 @@
+@@ -678,6 +688,11 @@
  
    BrowserWindowInterface* browser = browser_view_->browser();
  
