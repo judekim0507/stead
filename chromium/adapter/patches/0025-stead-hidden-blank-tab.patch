@@ -39,7 +39,7 @@
  }
 --- a/components/sessions/core/tab_restore_service_helper.cc
 +++ b/components/sessions/core/tab_restore_service_helper.cc
-@@ -51,6 +51,13 @@
+@@ -51,6 +51,20 @@
  namespace sessions {
  namespace {
  
@@ -50,10 +50,17 @@
 +  return it != tab.extra_data.end() && it->second.starts_with("stead-empty");
 +}
 +
++// Stead: a new split's empty pane, never navigated, is nothing to reopen.
++bool IsSteadSplitPicker(const tab_restore::Tab& tab) {
++  return tab.navigations.size() == 1 &&
++         tab.navigations[0].virtual_url().spec() ==
++             "chrome://tab-search.top-chrome/split_new_tab_page.html";
++}
++
  void MaybeAddSplitToGroup(tab_restore::Group& group,
                            const tab_restore::Tab& tab) {
    if (tab.split_id.has_value() &&
-@@ -375,6 +382,13 @@
+@@ -375,6 +389,13 @@
      if (tab->navigations.empty()) {
        continue;
      }
@@ -67,12 +74,13 @@
      tab->browser_id = context->GetSessionID().id();
  
      if (tab->group.has_value() &&
-@@ -1833,7 +1847,7 @@
+@@ -1833,7 +1854,8 @@
  }
  
  bool TabRestoreServiceHelper::IsTabInteresting(const Tab& tab) {
 -  if (tab.navigations.empty()) {
-+  if (tab.navigations.empty() || IsSteadBlank(tab)) {
++  if (tab.navigations.empty() || IsSteadBlank(tab) ||
++      IsSteadSplitPicker(tab)) {
      return false;
    }
  
