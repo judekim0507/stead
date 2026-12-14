@@ -442,6 +442,7 @@ impl<'a> FrameEncoder<'a> {
                                 blur_radius: filter.max_blur_radius(),
                                 opacity: filter.opacity,
                                 clip: FilterCompositeClip::RoundedBounds,
+                                mask: filter.vertical_mask(),
                             },
                         );
                     }
@@ -504,6 +505,7 @@ impl<'a> FrameEncoder<'a> {
                             blur_radius: boundary.max_blur_radius(),
                             opacity: boundary.opacity,
                             clip: FilterCompositeClip::ContentShape,
+                            mask: None,
                         },
                     );
                     pass = begin_scene_render_pass(

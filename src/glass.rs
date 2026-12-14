@@ -15,6 +15,9 @@ mod other {
     /// otherwise).
     pub const WINDOW_PAINTS_GROUND: bool = false;
 
+    /// Whether the platform draws the window's frame and traffic lights.
+    pub const NATIVE_FRAME: bool = false;
+
     pub fn paint_ground(_window: &Window, _rgb: [f64; 3]) {}
 
     /// The macOS traffic lights; there are none here.

@@ -27,9 +27,16 @@ const WINDOW_RADIUS: f32 = 16.;
 const INSET: f32 = 8.;
 const CARD_RADIUS: f32 = WINDOW_RADIUS - INSET;
 /// The sidebar's width: resizable by dragging its edge, sticking (with a
-/// haptic tick) at the limits and at the default.
-const SIDEBAR_DEFAULT: f32 = 236.;
-const SIDEBAR_MIN: f32 = 200.;
+/// haptic tick) at the limits and at the default. Where GPUI draws the
+/// window's buttons, the toolbar keeps room for them beside its own.
+const SIDEBAR_MIN: f32 = if glass::NATIVE_FRAME {
+    200.
+} else {
+    crate::frame::RESERVED + TOOLBAR_BUTTONS
+};
+const SIDEBAR_DEFAULT: f32 = if SIDEBAR_MIN > 236. { SIDEBAR_MIN } else { 236. };
+/// The toolbar's own buttons and the space right of them.
+const TOOLBAR_BUTTONS: f32 = 120.;
 const SIDEBAR_MAX: f32 = 360.;
 /// How near the default a drag must come to stick to it.
 const SIDEBAR_SNAP: f32 = 8.;
@@ -2969,11 +2976,34 @@ impl Render for Browser {
                         ),
                 )
             })
+            // Where the platform leaves the frame to GPUI: the band above
+            // the page is title bar too, and its window buttons sit where
+            // the traffic lights do, travelling with the sidebar.
+            .when(!glass::NATIVE_FRAME && !hosted && crate::frame::drawn(window), |root| {
+                let origin = crate::frame::origin(TOOLBAR_HEIGHT);
+                root.child(crate::frame::title_bar(
+                    div()
+                        .id("title-band")
+                        .absolute()
+                        .top_0()
+                        .left(px(width * room))
+                        .right_0()
+                        .h(px(INSET)),
+                ))
+                .child(crate::frame::controls(
+                    point(origin.x + px(sidebar_x), origin.y),
+                    window,
+                    cx,
+                ))
+            })
             // Above everything: the lifted item, free of the sidebar's clip.
             .children(self.split_target(window))
             .children(floating)
             // ...and the address field's suggestions, over the page.
             .children(panel)
+            .when(!glass::NATIVE_FRAME && !hosted, |root| {
+                root.children(crate::frame::resize_edges(window))
+            })
     }
 }
 
@@ -3107,15 +3137,7 @@ impl Browser {
             .items_center()
             .justify_end()
             .gap_0p5()
-            .when(!hosted, |toolbar| {
-                toolbar.on_mouse_down(MouseButton::Left, |event, window, _| {
-                    if event.click_count == 2 {
-                        window.titlebar_double_click();
-                    } else {
-                        window.start_window_move();
-                    }
-                })
-            })
+            .when(!hosted, crate::frame::title_bar)
             .child(
                 icon_button("sidebar", icon("sidebar", 16.)).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {

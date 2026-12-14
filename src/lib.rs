@@ -3,6 +3,7 @@ mod browser;
 mod elastic;
 #[cfg(target_os = "macos")]
 mod engine;
+mod frame;
 mod glass;
 #[cfg(target_os = "macos")]
 mod host;
@@ -101,6 +102,11 @@ fn open_browser(cx: &mut App) -> gpui::WindowHandle<browser::Browser> {
     #[cfg(target_os = "macos")]
     {
         options.macos_window_background = gpui::MacosWindowBackground::Transparent;
+    }
+    // Elsewhere GPUI draws the whole window, its frame included.
+    #[cfg(not(target_os = "macos"))]
+    {
+        options.window_decorations = Some(gpui::WindowDecorations::Client);
     }
     cx.open_window(options, |_, cx| cx.new(browser::Browser::new))
         .unwrap()

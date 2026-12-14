@@ -15,6 +15,10 @@ exclude = ["vendor/gpui-ce"]
 gpui = { path = "vendor/gpui-ce/crates/gpui", package = "gpui-ce" }
 gpui_platform = { path = "vendor/gpui-ce/crates/gpui_platform", package = "gpui_ce_platform", features = ["font-kit"] }
 
+# GPUI's Linux backends: X11 and Wayland, picked at startup.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform = { path = "vendor/gpui-ce/crates/gpui_platform", package = "gpui_ce_platform", features = ["font-kit", "x11", "wayland"] }
+
 # Native materials (liquid glass, the window ground, the traffic lights).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"

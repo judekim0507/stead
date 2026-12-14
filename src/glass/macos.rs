@@ -19,6 +19,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 /// otherwise).
 pub const WINDOW_PAINTS_GROUND: bool = true;
 
+/// Whether the platform draws the window's frame and traffic lights.
+pub const NATIVE_FRAME: bool = true;
+
 /// GPUI's view and the window's content view that holds it.
 pub(crate) fn views(window: &Window) -> Option<(&NSView, Retained<NSView>)> {
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()

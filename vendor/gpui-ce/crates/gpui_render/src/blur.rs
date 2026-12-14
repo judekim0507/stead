@@ -39,6 +39,8 @@ pub struct FilterCompositeParameters {
     pub blur_radius: f32,
     pub opacity: f32,
     pub clip: FilterCompositeClip,
+    /// A masked blur's ramp in framebuffer rows (blue patch).
+    pub mask: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy)]
