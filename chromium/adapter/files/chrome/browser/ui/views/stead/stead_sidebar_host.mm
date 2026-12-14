@@ -3621,6 +3621,57 @@ std::vector<SpaceInfo> SteadSidebarHost::MenuSpaces(std::string* shown) {
 }
 
 // static
+bool SteadSidebarHost::OtherSpaces(const BrowserWindowInterface* browser,
+                                   std::vector<SpaceInfo>* spaces) {
+  SteadSidebarHost* const host = For(browser);
+  if (!host) {
+    return false;
+  }
+  if (browser->GetProfile()->IsRegularProfile()) {
+    for (SpaceInfo& space : ListedSpaces()) {
+      if (space.id != host->space_) {
+        spaces->push_back(std::move(space));
+      }
+    }
+  }
+  return true;
+}
+
+// static
+bool SteadSidebarHost::OpenLinkInSpace(BrowserWindowInterface* browser,
+                                       const std::string& id,
+                                       const GURL& url) {
+  SteadSidebarHost* const host = For(browser);
+  ProfileManager* const manager = g_browser_process->profile_manager();
+  if (!host || !manager || !browser->GetProfile()->IsRegularProfile()) {
+    return false;
+  }
+  const std::vector<SpaceInfo> spaces = ListedSpaces();
+  const auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
+  if (it == spaces.end()) {
+    return false;
+  }
+  // A turn already on its way gives way to this one.
+  const uint64_t turn = ++host->turn_;
+  manager->LoadProfileByPath(
+      manager->user_data_dir().AppendASCII(it->profile), /*incognito=*/false,
+      base::BindOnce(
+          [](base::WeakPtr<SteadSidebarHost> host, uint64_t turn,
+             SpaceInfo space, GURL url, Profile* profile) {
+            if (!host || turn != host->turn_ || !profile ||
+                !profile->IsRegularProfile() ||
+                space.profile != ProfileKey(profile)) {
+              return;
+            }
+            host->Present(profile, space.id, /*new_tab=*/false, 0);
+            host->AddPage(profile, url, /*foreground=*/true, /*blank=*/false);
+            host->ScheduleSync();
+          },
+          host->weak_factory_.GetWeakPtr(), turn, *it, url));
+  return true;
+}
+
+// static
 bool SteadSidebarHost::NewSpaceFromMenu() {
   SteadSidebarHost* const host = Front();
   if (!host || !host->objc_ || !host->objc_->container) {

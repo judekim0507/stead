@@ -1,0 +1,82 @@
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -318,6 +318,10 @@
+ #include "chrome/browser/renderer_context_menu/spelling_options_submenu_observer.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_sidebar_host.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_COMPOSE)
+ #include "chrome/browser/compose/chrome_compose_client.h"
+ #include "components/compose/core/browser/compose_manager.h"
+@@ -2139,10 +2143,40 @@
+     AppendOpenInWebAppLinkItems();
+     AppendOpenWithLinkItems();
+ 
++#if BUILDFLAG(IS_MAC)
++    // Stead: spaces stand in for profiles, and a window holds every space,
++    // so a link can open in any of the others.
++    std::vector<stead::SpaceInfo> stead_spaces;
++    const bool stead_window =
++        stead::SteadSidebarHost::OtherSpaces(GetBrowser(), &stead_spaces);
++    for (const stead::SpaceInfo& space : stead_spaces) {
++      const int command = IDC_OPEN_LINK_IN_PROFILE_FIRST +
++                          static_cast<int>(stead_link_spaces_.size());
++      if (command > IDC_OPEN_LINK_IN_PROFILE_LAST) {
++        break;
++      }
++      stead_link_spaces_.push_back(space.id);
++      if (stead_spaces.size() == 1) {
++        menu_model_.AddItem(command,
++                            base::UTF8ToUTF16("Open Link in " + space.name));
++      } else {
++        profile_link_submenu_model_.AddItem(command,
++                                            base::UTF8ToUTF16(space.name));
++      }
++    }
++    if (stead_link_spaces_.size() > 1) {
++      menu_model_.AddSubMenu(IDC_CONTENT_CONTEXT_OPENLINKINPROFILE,
++                             u"Open Link in Space",
++                             &profile_link_submenu_model_);
++    }
++#else
++    const bool stead_window = false;
++#endif
++
+     // ChromeOS supports multiple profiles, but only one can be open at a time.
+ #if !BUILDFLAG(IS_CHROMEOS)
+     // g_browser_process->profile_manager() is null during unit tests.
+-    if (g_browser_process->profile_manager() &&
++    if (!stead_window && g_browser_process->profile_manager() &&
+         !GetProfile()->IsOffTheRecord()) {
+       ProfileManager* profile_manager = g_browser_process->profile_manager();
+       // Find all regular profiles other than the current one which have at
+@@ -4022,6 +4056,15 @@
+ 
+   if (id >= IDC_OPEN_LINK_IN_PROFILE_FIRST &&
+       id <= IDC_OPEN_LINK_IN_PROFILE_LAST) {
++#if BUILDFLAG(IS_MAC)
++    const size_t space =
++        static_cast<size_t>(id - IDC_OPEN_LINK_IN_PROFILE_FIRST);
++    if (space < stead_link_spaces_.size()) {
++      stead::SteadSidebarHost::OpenLinkInSpace(
++          GetBrowser(), stead_link_spaces_[space], params_.link_url);
++      return;
++    }
++#endif
+     ExecOpenLinkInProfile(id - IDC_OPEN_LINK_IN_PROFILE_FIRST);
+     return;
+   }
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.h
+@@ -573,6 +573,8 @@
+ 
+   ui::SimpleMenuModel profile_link_submenu_model_;
+   std::vector<base::FilePath> profile_link_paths_;
++  // Stead: the spaces Open Link in Space lists, by id, in command order.
++  std::vector<std::string> stead_link_spaces_;
+   bool multiple_profiles_open_;
+ 
+   // Protocol handling:

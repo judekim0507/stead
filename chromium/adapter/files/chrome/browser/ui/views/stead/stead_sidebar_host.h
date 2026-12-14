@@ -138,6 +138,14 @@ class SteadSidebarHost : public TabStripModelObserver,
   // New Space…, whose popover hangs from the sidebar's +.
   static std::vector<SpaceInfo> MenuSpaces(std::string* shown);
   static bool NewSpaceFromMenu();
+  // The link menu's Open Link in Space: the spaces `browser`'s window can
+  // open a link in, every one but the shown (none in a private window), false
+  // when it has no sidebar; and opening `url` in one, turned to.
+  static bool OtherSpaces(const BrowserWindowInterface* browser,
+                          std::vector<SpaceInfo>* spaces);
+  static bool OpenLinkInSpace(BrowserWindowInterface* browser,
+                              const std::string& id,
+                              const GURL& url);
 
   // Chromium's tab-switching commands (Control-Tab, Command-Option-arrows,
   // Command-1 to 9) for `browser`'s window, kept to the tabs its sidebar
