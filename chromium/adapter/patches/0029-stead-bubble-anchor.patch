@@ -1,3 +1,33 @@
+--- a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
++++ b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
+@@ -513,6 +513,10 @@
+     return;
+   }
+   // Animation cleans itself up after it's done.
++  // Stead: not toward a button hidden behind the sidebar.
++  if (browser_view_->IsSteadSidebarCollapsed().has_value()) {
++    return;
++  }
+   if (auto* button = GetDownloadsButton(browser_view_)) {
+     new DownloadBubbleStartedAnimationViews(
+         web_contents, button->GetBoundsInScreen(),
+--- a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
++++ b/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
+@@ -897,6 +897,14 @@
+ 
+ views::BubbleAnchor PinnedToolbarActionsContainer::GetBubbleAnchor(
+     actions::ActionId action_id) {
++  // Stead: the toolbar is hidden behind the sidebar, so a bubble for one of
++  // its buttons (downloads, casting), shown or overflowed, opens just inside
++  // the page instead.
++  if (browser_view_ && browser_view_->IsSteadSidebarCollapsed().has_value() &&
++      browser_view_->toolbar() &&
++      (IsOverflowed(action_id) || GetButtonFor(action_id))) {
++    return browser_view_->toolbar()->GetSteadPageAnchor();
++  }
+   if (IsOverflowed(action_id)) {
+     if (browser_view_ && browser_view_->toolbar() &&
+         browser_view_->toolbar()->overflow_button() &&
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
 @@ -77,6 +77,7 @@
@@ -45,19 +75,90 @@
  }  // namespace
  
  ////////////////////////////////////////////////////////////////////////////////
-@@ -1961,6 +1992,15 @@
+@@ -1961,11 +1992,25 @@
    if (anchor_not_drawn && browser_view_) {
      auto* top_container = browser_view_->top_container();
      CHECK(top_container);
 +    if (browser_view_->IsSteadSidebarCollapsed().has_value()) {
-+      for (views::View* child : top_container->children()) {
-+        if (views::IsViewClass<SteadPageAnchor>(child)) {
-+          return views::BubbleAnchor(child);
-+        }
-+      }
-+      return views::BubbleAnchor(top_container->AddChildView(
-+          std::make_unique<SteadPageAnchor>(browser_view_)));
++      return GetSteadPageAnchor();
 +    }
      return views::BubbleAnchor(top_container);
    }
    return anchor;
+ }
+ 
++views::BubbleAnchor ToolbarView::GetSteadPageAnchor() {
++  views::View* const top_container = browser_view_->top_container();
++  for (views::View* child : top_container->children()) {
++    if (views::IsViewClass<SteadPageAnchor>(child)) {
++      return views::BubbleAnchor(child);
++    }
++  }
++  return views::BubbleAnchor(top_container->AddChildView(
++      std::make_unique<SteadPageAnchor>(browser_view_)));
++}
++
+ views::BubbleAnchor ToolbarView::GetPageActionBubbleAnchor(
+     actions::ActionId action_id) {
+   page_actions::PageActionViewInterface* view =
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
+@@ -104,6 +104,10 @@
+   METADATA_HEADER(ToolbarView, views::AccessiblePaneView)
+ 
+  public:
++  // Stead: the page's top trailing corner, for bubbles whose toolbar button
++  // is hidden behind the sidebar.
++  views::BubbleAnchor GetSteadPageAnchor();
++
+   // Types of display mode this toolbar can have.
+   enum class DisplayMode {
+     kNormal,    // Normal toolbar with buttons, etc.
+--- a/chrome/browser/ui/views/toolbar/webui_pinned_toolbar_actions.cc
++++ b/chrome/browser/ui/views/toolbar/webui_pinned_toolbar_actions.cc
+@@ -20,6 +20,7 @@
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/interaction/browser_elements.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/side_panel/side_panel_action_callback.h"
+ #include "chrome/browser/ui/side_panel/side_panel_enums.h"
+ #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_ids.h"
+@@ -58,6 +59,16 @@
+   NOTREACHED();
+ }
+ 
++// Stead: the toolbar is hidden behind the sidebar, so bubbles for its buttons
++// (downloads, casting) open just inside the page instead. Null otherwise.
++views::BubbleAnchor SteadPageAnchor(BrowserWindowInterface* browser) {
++  BrowserView* const view = BrowserView::GetBrowserViewForBrowser(browser);
++  if (view && view->IsSteadSidebarCollapsed().has_value() && view->toolbar()) {
++    return view->toolbar()->GetSteadPageAnchor();
++  }
++  return views::BubbleAnchor();
++}
++
+ }  // namespace
+ 
+ struct WebUIPinnedToolbarActions::PendingAnchorRequest {
+@@ -494,6 +505,9 @@
+ views::BubbleAnchor WebUIPinnedToolbarActions::GetBubbleAnchor(
+     actions::ActionId action_id) {
+   if (IsActionPinnedOrPoppedOut(action_id)) {
++    if (auto anchor = SteadPageAnchor(delegate_->GetBrowser())) {
++      return anchor;
++    }
+     ui::TrackedElement* element =
+         BrowserElements::From(delegate_->GetBrowser())
+             ->GetElement(webui_toolbar::ActionIdToElementIdentifier(action_id));
+@@ -529,6 +543,10 @@
+         base::unexpected(GetAnchorFailureReason::kAnchorNotFound));
+     return;
+   }
++  if (auto anchor = SteadPageAnchor(delegate_->GetBrowser())) {
++    std::move(callback).Run(anchor);
++    return;
++  }
+ 
+   ui::TrackedElement* element =
+       BrowserElements::From(delegate_->GetBrowser())->GetElement(element_id);
