@@ -2730,6 +2730,17 @@ void SteadSidebarHost::TabMenu(uint64_t tab_id, double x, double y) {
     [menu addItem:item(pinned ? @"Unpin Tab" : @"Pin Tab", ^{
             action("pin", pinned ? "0" : "1");
           })];
+    // Beside the page shown, or, for that page, beside a new pane to fill.
+    // Pinned tiles stay out of splits, which would take them from every
+    // space but one.
+    const int active = model->active_index();
+    if (!pinned && model->ContainsIndex(active) &&
+        !model->IsTabPinned(active) &&
+        !model->GetTabAtIndex(active)->IsSplit()) {
+      [menu addItem:item(@"Open in Split View", ^{
+              command(TabCommand::kOpenInSplit);
+            })];
+    }
   }
   const bool muted = contents->IsAudioMuted();
   [menu addItem:item(muted ? @"Unmute Tab" : @"Mute Tab", ^{
@@ -2795,6 +2806,17 @@ void SteadSidebarHost::RunTabCommand(uint64_t tab_id, TabCommand which) {
     case TabCommand::kDuplicate:
       chrome::DuplicateTabAt(browser_, index);
       return;
+    case TabCommand::kOpenInSplit: {
+      const int active = model->active_index();
+      if (model->IsTabPinned(index) || model->GetTabAtIndex(index)->IsSplit() ||
+          !model->ContainsIndex(active) || model->IsTabPinned(active) ||
+          model->GetTabAtIndex(active)->IsSplit()) {
+        return;
+      }
+      model->ExecuteContextMenuCommand(index,
+                                       TabStripModel::CommandAddToSplit);
+      return;
+    }
     case TabCommand::kSwapSplit:
     case TabCommand::kSeparateSplit: {
       const std::optional<split_tabs::SplitTabId> split =

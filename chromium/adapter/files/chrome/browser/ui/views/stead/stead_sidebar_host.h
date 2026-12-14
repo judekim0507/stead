@@ -265,6 +265,7 @@ class SteadSidebarHost : public TabStripModelObserver,
     kCloseBelow,
     kSwapSplit,
     kSeparateSplit,
+    kOpenInSplit,
   };
   void TabMenu(uint64_t tab_id, double x, double y);
   void RunTabCommand(uint64_t tab_id, TabCommand which);
