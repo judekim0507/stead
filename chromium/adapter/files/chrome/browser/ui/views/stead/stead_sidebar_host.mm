@@ -3611,6 +3611,33 @@ bool SteadSidebarHost::OpenSpace(const std::string& id, bool new_tab) {
 }
 
 // static
+std::vector<SpaceInfo> SteadSidebarHost::MenuSpaces(std::string* shown) {
+  SteadSidebarHost* const host = Front();
+  if (!host) {
+    return {};
+  }
+  *shown = host->space_;
+  return ListedSpaces();
+}
+
+// static
+bool SteadSidebarHost::NewSpaceFromMenu() {
+  SteadSidebarHost* const host = Front();
+  if (!host || !host->objc_ || !host->objc_->container) {
+    return false;
+  }
+  host->browser_->GetWindow()->Activate();
+  if (host->collapsed_) {
+    host->SetCollapsed(false);
+  }
+  // The shell's + sits in the sidebar's bottom trailing corner.
+  NSView* const container = host->objc_->container;
+  host->NewSpace(NSWidth(container.bounds) - 19,
+                 NSHeight(container.bounds) - 26);
+  return true;
+}
+
+// static
 bool SteadSidebarHost::OpenInProfile(Profile* profile, const GURL& url) {
   auto* host = Front();
   if (!host || !profile->IsRegularProfile()) {

@@ -157,6 +157,22 @@ void EnsureSpaceFor(const std::string& key, const std::string& name) {
   Store(all);
 }
 
+int SpaceColorRgb(std::string_view color) {
+  static constexpr struct {
+    std::string_view name;
+    int rgb;
+  } kColors[] = {{"gray", 0x8E8E93},   {"green", 0x0E8F5F},
+                 {"blue", 0x0A7CC2},   {"purple", 0x6259B0},
+                 {"yellow", 0xD08C00}, {"pink", 0xC85C78},
+                 {"red", 0xD9475A},    {"orange", 0xD75A26}};
+  for (const auto& entry : kColors) {
+    if (entry.name == color) {
+      return entry.rgb;
+    }
+  }
+  return kColors[0].rgb;
+}
+
 bool IsSpaceColor(std::string_view color) {
   return color.empty() || std::ranges::find(kSpaceColors, color) !=
                               std::ranges::end(kSpaceColors);

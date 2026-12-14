@@ -133,6 +133,11 @@ class SteadSidebarHost : public TabStripModelObserver,
   // Settings operates on the front regular window, even while its own
   // native window has focus.
   static bool OpenSpace(const std::string& id, bool new_tab);
+  // The menu bar's Spaces menu (stead_spaces_menu.mm): the front window's
+  // spaces, setting `shown` to the one it shows (none without a window); and
+  // New Space…, whose popover hangs from the sidebar's +.
+  static std::vector<SpaceInfo> MenuSpaces(std::string* shown);
+  static bool NewSpaceFromMenu();
 
   // Chromium's tab-switching commands (Control-Tab, Command-Option-arrows,
   // Command-1 to 9) for `browser`'s window, kept to the tabs its sidebar

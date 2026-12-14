@@ -33,6 +33,9 @@ inline constexpr const char* kSpaceColors[] = {
     "gray", "green", "blue", "purple", "yellow", "pink", "red", "orange"};
 // Whether `color` is one of them (or empty, the first).
 bool IsSpaceColor(std::string_view color);
+// Its 0xRRGGBB, as the sidebar and Settings draw it; the first's for any
+// other name.
+int SpaceColorRgb(std::string_view color);
 
 struct SpaceInfo {
   std::string id;
