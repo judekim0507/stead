@@ -3444,6 +3444,12 @@ void SteadSidebarHost::HandleAction(std::string action,
     }
     case ActionType::kActivate: {
       const int index = ResolveTab(tab_id, /*allow_active=*/false);
+      // A new split's empty pane, clicked again, opens its bar again.
+      if (index == model->active_index() &&
+          IsSplitPicker(model->GetActiveTab())) {
+        chrome::FocusLocationBar(browser_);
+        return;
+      }
       if (model->ContainsIndex(index)) {
         model->ActivateTabAt(
             index, TabStripUserGestureDetails(
