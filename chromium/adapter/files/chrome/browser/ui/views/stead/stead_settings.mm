@@ -24,6 +24,7 @@
 #include "base/apple/bundle_locations.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/location.h"
@@ -38,8 +39,12 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
@@ -188,7 +193,11 @@ class SettingsController : public ProfileObserver {
 
   void Show(const SettingsApi* api, Profile* profile, std::string_view page) {
     api_ = api;
-    if (profile != profile_) {
+    // Settings look the same from every profile's window: opening it keeps
+    // the profile on show. A link to a page (chrome://passwords) is about
+    // the profile it came from.
+    const bool rebind = !profile_ || (!page.empty() && profile != profile_);
+    if (rebind) {
       Bind(profile);
     }
     open_ = true;
@@ -197,6 +206,11 @@ class SettingsController : public ProfileObserver {
     }
     api_->show(ToJson(Snapshot()).c_str(), &SettingsController::OnAction,
                this);
+    if (rebind) {
+      Emit(base::DictValue()
+               .Set("event", "profile_shown")
+               .Set("path", profile_->GetPath().AsUTF8Unsafe()));
+    }
     if (!page.empty()) {
       api_->event(ToJson(base::DictValue()
                              .Set("event", "page")
@@ -322,7 +336,7 @@ class SettingsController : public ProfileObserver {
         }
       }
     } else if (const std::string* command = action->FindString("command")) {
-      if (!self->Command(*command, *value)) {
+      if (!self->Command(*command, *value, reply)) {
         bool handled = false;
         for (auto& section : self->sections_) {
           if (section->Command(*command, *value, reply)) {
@@ -354,8 +368,17 @@ class SettingsController : public ProfileObserver {
   }
 
   // Commands about the window itself, not any one section.
-  bool Command(const std::string& name, const base::Value& value) {
-    if (name == "closed") {
+  bool Command(const std::string& name,
+               const base::Value& value,
+               base::DictValue& reply) {
+    if (name == "profile_view" && value.is_string()) {
+      View(base::FilePath::FromUTF8Unsafe(value.GetString()),
+           base::OnceClosure());
+    } else if (name == "profile_delete" && value.is_string() && profile_ &&
+               base::FilePath::FromUTF8Unsafe(value.GetString()) ==
+                   profile_->GetPath()) {
+      DeleteShown(reply);
+    } else if (name == "closed") {
       open_ = false;
     } else if (name == "activated") {
       for (auto& section : sections_) {
@@ -376,6 +399,84 @@ class SettingsController : public ProfileObserver {
       return false;
     }
     return true;
+  }
+
+  // Shows the profile at `path`, loading it if no window has, then runs
+  // `then`. The window shows one profile's settings at a time; its pages
+  // for every profile are the same.
+  void View(const base::FilePath& path, base::OnceClosure then) {
+    ProfileManager* const manager = g_browser_process->profile_manager();
+    if (!manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(
+            path)) {
+      return;
+    }
+    // Not from inside the window's own callback: binding replaces the
+    // sections that may be handling it, and a loaded profile can answer
+    // at once.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<SettingsController> self, base::FilePath path,
+               base::OnceClosure then) {
+              if (!self) {
+                return;
+              }
+              g_browser_process->profile_manager()->LoadProfileByPath(
+                  path, /*incognito=*/false,
+                  base::BindOnce(&SettingsController::Rebind, self,
+                                 std::move(then)));
+            },
+            weak_factory_.GetWeakPtr(), path, std::move(then)));
+  }
+
+  void Rebind(base::OnceClosure then, Profile* profile) {
+    if (!profile) {
+      return;
+    }
+    profile = profile->GetOriginalProfile();
+    if (profile != profile_) {
+      Bind(profile);
+      for (auto& section : sections_) {
+        section->Shown();
+      }
+    }
+    ScheduleUpdate();
+    Emit(base::DictValue()
+             .Set("event", "profile_shown")
+             .Set("path", profile->GetPath().AsUTF8Unsafe()));
+    if (then) {
+      std::move(then).Run();
+    }
+  }
+
+  // Deleting the profile on show: the window moves to another first, as
+  // the profile's sections go with it.
+  void DeleteShown(base::DictValue& reply) {
+    const base::FilePath doomed = profile_->GetPath();
+    ProfileAttributesStorage& storage =
+        g_browser_process->profile_manager()->GetProfileAttributesStorage();
+    std::optional<base::FilePath> other;
+    for (ProfileAttributesEntry* entry :
+         storage.GetAllProfilesAttributesSortedForDisplay()) {
+      if (entry->GetPath() != doomed && !entry->IsOmitted() &&
+          !entry->IsEphemeral()) {
+        other = entry->GetPath();
+        break;
+      }
+    }
+    if (!other) {
+      settings::Fail(reply, "Stead needs one profile. Add another first.");
+      return;
+    }
+    View(*other, base::BindOnce(
+                     [](base::FilePath doomed) {
+                       g_browser_process->profile_manager()
+                           ->GetDeleteProfileHelper()
+                           .MaybeScheduleProfileForDeletion(
+                               doomed, base::DoNothing(),
+                               ProfileMetrics::DELETE_PROFILE_SETTINGS);
+                     },
+                     doomed));
   }
 
   raw_ptr<Profile> profile_ = nullptr;

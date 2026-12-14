@@ -46,22 +46,19 @@ let sampleHistory: [[String: Any]] = {
 }()
 
 var state: [String: Any] = [
-    "profile": ["name": "Jude"],
+    "profile": ["name": "Personal", "avatar": -1, "avatar_png": ""],
+    "profiles": [["path": "/p/Default", "name": "Personal", "avatar_png": "", "current": true],
+                 ["path": "/p/Profile 1", "name": "Work", "avatar_png": "", "current": false],
+                 ["path": "/p/Profile 2", "name": "School", "avatar_png": "", "current": false]],
     "version": "159.0.7728.51",
     "default_browser": "no",
     "startup": "restore",
     "download_dir": NSHomeDirectory() + "/Downloads",
     "ask_download": false,
     "engine": "2",
-    "engines": [["id": "1", "name": "Bing", "keyword": "bing.com"], ["id": "2", "name": "Google", "keyword": "google.com"], ["id": "3", "name": "DuckDuckGo", "keyword": "duckduckgo.com"]],
-    "site_search": [["id": "10", "name": "YouTube", "keyword": "youtube.com"], ["id": "11", "name": "Wikipedia", "keyword": "wikipedia.org"]],
     "suggest": true, "block_third_party_cookies": true, "https_first": false, "dnt": false,
     "block_popups": true, "notifications": true, "save_passwords": true, "autosignin": true,
     "autofill_addresses": true, "autofill_cards": false, "zoom": 100, "font_size": 16,
-    "extensions": [
-        ["id": "cjpalhdlnbpafiadgnpnpdefaclfmeal", "name": "uBlock Origin", "version": "1.67.0", "description": "Finally, an efficient blocker. Easy on CPU and memory.", "icon": "", "enabled": true, "removable": true],
-        ["id": "ghmbeldphafepmbegfdlkpapadhbakde", "name": "Proton Pass: Free Password Manager", "version": "1.45.0", "description": "Free and unlimited password manager to keep your login credentials safe.", "icon": "", "enabled": false, "removable": true],
-    ],
 ]
 
 func json() -> String {
@@ -75,6 +72,19 @@ let action: Action = { _, message in
     guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
     if let key = object["set"] as? String { state[key] = object["value"] }
     if object["command"] as? String == "make_default" { state["default_browser"] = "yes" }
+    if object["command"] as? String == "profile_view", let path = object["value"] as? String {
+        var list = state["profiles"] as! [[String: Any]]
+        for i in list.indices { list[i]["current"] = list[i]["path"] as? String == path }
+        state["profiles"] = list
+        let name = list.first { $0["path"] as? String == path }?["name"] ?? ""
+        state["profile"] = ["name": name, "avatar": -1, "avatar_png": ""]
+        DispatchQueue.main.async {
+            json().withCString { update($0) }
+            let shown = String(data: try! JSONSerialization.data(withJSONObject: ["event": "profile_shown", "path": path]), encoding: .utf8)!
+            shown.withCString { event($0) }
+        }
+        return
+    }
     if object["command"] as? String == "history_query", let value = object["value"] as? [String: Any] {
         let text = (value["text"] as? String ?? "").lowercased()
         let before = value["before"] as? Double ?? .infinity

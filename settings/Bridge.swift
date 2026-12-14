@@ -390,12 +390,33 @@ final class Store: ObservableObject {
         let token = UUID()
     }
 
-    /// Where the window is: a page, and within Websites what it shows.
+    /// Where the window is: a page, within Websites what it shows, and for
+    /// a profile's pages which profile.
     struct Place: Equatable {
         var page: Page
         var site: String?
+        var profile: String?
     }
-    var place: Place { Place(page: page, site: site) }
+    var place: Place {
+        Place(page: page, site: site, profile: page.perProfile ? viewing ?? shownProfile?.path : nil)
+    }
+    /// The profile asked for, which Chromium may still be loading.
+    @Published var viewing: String?
+
+    /// The profile whose own pages show.
+    var shownProfile: Snapshot.ProfileItem? {
+        state.profiles.first(where: \.current)
+    }
+
+    /// Opens a profile's page, showing that profile's settings.
+    func showProfile(_ path: String) {
+        if path != (viewing ?? shownProfile?.path) {
+            viewing = path
+            command("profile_view", path)
+        }
+        if page != .profile { page = .profile }
+        if site != nil { site = nil }
+    }
     /// Places to go Back and Forward to, nearest last.
     @Published private(set) var back: [Place] = []
     @Published private(set) var forward: [Place] = []
@@ -427,6 +448,10 @@ final class Store: ObservableObject {
     private func go(to target: Place) {
         guard target != place else { return }
         stepping = true
+        if let profile = target.profile, profile != (viewing ?? shownProfile?.path) {
+            viewing = profile
+            command("profile_view", profile)
+        }
         page = target.page
         site = target.site
     }
@@ -594,6 +619,8 @@ final class Store: ObservableObject {
         switch event["event"] as? String {
         case "page":
             if let target = event["page"] as? String { show(target) }
+        case "profile_shown":
+            if let path = event["path"] as? String { viewing = path }
         case "cleared":
             cleared += 1
         case "extensions_updated":

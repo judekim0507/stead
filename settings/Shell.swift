@@ -10,6 +10,8 @@ enum Page: String, CaseIterable, Identifiable {
     case general, appearance, search, privacy, history, bookmarks, downloads, sites, passwords, autofill, extensions, system, about
     /// Reached from About, not the sidebar.
     case experiments
+    /// One profile's own settings, from the sidebar's Profiles.
+    case profile
 
     var id: String { rawValue }
 
@@ -29,6 +31,18 @@ enum Page: String, CaseIterable, Identifiable {
         case .system: "System"
         case .about: "About Stead"
         case .experiments: "Experiments"
+        case .profile: "Profile"
+        }
+    }
+
+    /// Pages about one profile, reached from its page; the rest are the
+    /// same for every profile.
+    var perProfile: Bool {
+        switch self {
+        case .profile, .privacy, .sites, .passwords, .autofill, .extensions, .history, .bookmarks, .downloads:
+            true
+        default:
+            false
         }
     }
 
@@ -57,6 +71,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .system: "cpu"
         case .about: "info"
         case .experiments: "flask.fill"
+        case .profile: "person.crop.circle.fill"
         }
     }
 
@@ -66,8 +81,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .general:
             ["default browser", "startup", "launch", "restore", "pages", "downloads", "folder",
              "quit", "open files", "import", "bookmarks", "other browsers", "chrome", "arc",
-             "languages", "spell check", "spelling", "profile", "profiles", "picture", "avatar",
-             "add profile", "delete profile", "switch profile"]
+             "languages", "spell check", "spelling"]
         case .appearance:
             ["zoom", "zoomed sites", "font", "text size", "minimum", "serif", "monospace", "typeface",
              "accessibility", "focus", "highlight", "caret", "text cursor", "dark mode", "light mode",
@@ -108,6 +122,9 @@ enum Page: String, CaseIterable, Identifiable {
              "restore defaults"]
         case .about: ["version", "chromium", "licenses", "update"]
         case .experiments: ["flags", "chrome flags", "about flags", "experimental", "features", "labs"]
+        case .profile:
+            ["profile", "profiles", "picture", "avatar", "rename", "add profile", "delete profile",
+             "switch profile", "import", "other browsers"]
         }
     }
 
@@ -117,12 +134,9 @@ enum Page: String, CaseIterable, Identifiable {
             || keywords.contains { $0.contains(query) }
     }
 
-    static let groups: [(String?, [Page])] = [
-        (nil, [.general, .appearance, .search]),
-        ("Privacy & Security", [.privacy, .sites, .passwords, .autofill]),
-        ("Library", [.history, .bookmarks, .downloads]),
-        ("Stead", [.extensions, .system, .about]),
-    ]
+    /// The pages for every profile; the sidebar lists the profiles between.
+    static let browserWide: [Page] = [.general, .appearance, .search, .system]
+    static let closing: [Page] = [.about]
 }
 
 struct SettingsView: View {
@@ -184,8 +198,9 @@ struct SettingsView: View {
             searching = true
             store.find = nil
         }
-        .onChange(of: store.page, initial: true) { _, page in
-            SettingsWindow.shared.retitle(page.title)
+        .onChange(of: store.place, initial: true) { _, place in
+            let name = store.shownProfile?.name ?? ""
+            SettingsWindow.shared.retitle(place.page == .profile && !name.isEmpty ? name : place.page.title)
         }
     }
 
@@ -207,43 +222,25 @@ private struct Sidebar: View {
     var searching: FocusState<Bool>.Binding
     let move: (Int) -> Void
     let submit: () -> Void
-    @State private var renaming = false
+    @State private var adding = false
+
+    private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: SettingsWindow.titlebar)
             SearchField(text: $query, focused: searching, move: move, submit: submit)
                 .padding(.horizontal, 10)
-            ProfileCard(name: store.state.profile.name, png: store.state.profile.avatarPng) { renaming = true }
-                .padding(.horizontal, 10)
-                .padding(.top, 10)
-                .padding(.bottom, 6)
-                .sheet(isPresented: $renaming) { RenameProfile(shown: $renaming) }
+                .padding(.bottom, 8)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Page.groups.indices, id: \.self) { index in
-                        let (header, pages) = Page.groups[index]
-                        let found = Set(results.map(\.entry.page))
-                        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
-                        let shown = pages.filter { !searching || found.contains($0) }
-                        if !shown.isEmpty {
-                            if let header {
-                                Text(header)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                                    .padding(.leading, 6)
-                                    .padding(.top, 14)
-                                    .padding(.bottom, 4)
-                            }
-                            ForEach(shown) { item in
-                                SidebarRow(page: item, selected: !searching && item == store.page) {
-                                    // Pressed, then released: the second does nothing.
-                                    if store.page != item { store.page = item }
-                                    if store.site != nil { store.site = nil }
-                                    if !query.isEmpty { query = "" }
-                                }
-                            }
-                        }
+                    let found = Set(results.map(\.entry.page))
+                    pages(Page.browserWide.filter { !isSearching || found.contains($0) })
+                    profiles(found: found)
+                    let closing = Page.closing.filter { !isSearching || found.contains($0) }
+                    if !closing.isEmpty {
+                        SidebarHeader("Stead")
+                        pages(closing)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -257,6 +254,72 @@ private struct Sidebar: View {
             }
         }
         .background(VisualEffect(material: .sidebar).ignoresSafeArea())
+        .sheet(isPresented: $adding) { RenameProfile(shown: $adding, adding: true) }
+    }
+
+    @ViewBuilder private func pages(_ shown: [Page]) -> some View {
+        ForEach(shown) { item in
+            SidebarRow(selected: !isSearching && item == store.page, action: { pick(item) }) {
+                Tile(symbol: item.symbol, size: 20)
+                Text(item.label)
+            }
+        }
+    }
+
+    /// Every profile, each opening its own page; searching keeps the one on
+    /// show when its pages have results.
+    @ViewBuilder private func profiles(found: Set<Page>) -> some View {
+        let shownPath = store.shownProfile?.path
+        let list = isSearching
+            ? store.state.profiles.filter { $0.path == shownPath && found.contains { $0.perProfile } }
+            : store.state.profiles
+        if !list.isEmpty || !isSearching {
+            SidebarHeader("Profiles")
+            ForEach(list) { item in
+                SidebarRow(
+                    selected: !isSearching && store.page.perProfile && item.path == shownPath,
+                    action: {
+                        store.showProfile(item.path)
+                        if !query.isEmpty { query = "" }
+                    }
+                ) {
+                    ProfileAvatar(name: item.name, png: item.avatarPng, size: 20)
+                    Text(item.name.isEmpty ? "Profile" : item.name)
+                        .lineLimit(1)
+                }
+            }
+            if !isSearching {
+                SidebarRow(selected: false, action: { adding = true }) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                    Text("Add Profile…")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func pick(_ item: Page) {
+        // Pressed, then released: the second does nothing.
+        if store.page != item { store.page = item }
+        if store.site != nil { store.site = nil }
+        if !query.isEmpty { query = "" }
+    }
+}
+
+private struct SidebarHeader: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .padding(.leading, 6)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
     }
 }
 
@@ -360,38 +423,6 @@ struct ProfileAvatar: View {
     }
 }
 
-private struct ProfileCard: View {
-    let name: String
-    var png = ""
-    let action: () -> Void
-    @State private var hover = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                ProfileAvatar(name: name, png: png)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(name.isEmpty ? "Profile" : name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                    Text("Stead profile")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 44)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.primary.opacity(hover ? 0.1 : 0.06)))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-    }
-}
-
 /// Editing this profile's name and picture, or, `adding`, making a new one.
 struct RenameProfile: View {
     @EnvironmentObject var store: Store
@@ -489,17 +520,16 @@ struct RenameProfile: View {
     }
 }
 
-private struct SidebarRow: View {
-    let page: Page
+private struct SidebarRow<Label: View>: View {
     let selected: Bool
     let action: () -> Void
+    @ViewBuilder let label: () -> Label
     @State private var pressed = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Tile(symbol: page.symbol, size: 20)
-                Text(page.label)
+                label()
                     .font(.system(size: 13))
                     .foregroundStyle(.primary)
                 Spacer(minLength: 0)
@@ -560,6 +590,7 @@ private struct Detail: View {
             case .system: SystemPage()
             case .about: AboutPage()
             case .experiments: ExperimentsPage()
+            case .profile: ProfilePage()
             }
         }
         .formStyle(.grouped)
@@ -568,25 +599,41 @@ private struct Detail: View {
         .environment(\.reveal, store.reveal)
         .background(RevealSeeker(reveal: store.reveal))
         .titleBar {
-            HStack(spacing: 9) {
-                if nested {
-                    // Up to Websites, which holds this page.
-                    Button(Page.sites.title) { store.site = nil }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                    Tile(symbol: kind?.symbol ?? (handlers ? HandlersPage.symbol : "globe"), size: 24)
-                    Text(kind?.title ?? origin.map(OriginPage.display) ?? HandlersPage.title)
+            HStack(spacing: 8) {
+                let profile = store.shownProfile
+                if store.page == .profile {
+                    ProfileAvatar(name: profile?.name ?? "", png: profile?.avatarPng ?? "", size: 24)
+                    Text(profile.map { $0.name.isEmpty ? "Profile" : $0.name } ?? "Profile")
                         .font(.system(size: 15, weight: .bold))
                         .lineLimit(1)
-                        .truncationMode(.middle)
                 } else {
-                    Tile(symbol: store.page.symbol, size: 24)
-                    Text(store.page.title)
-                        .font(.system(size: 15, weight: .bold))
+                    if store.page.perProfile, let profile {
+                        // Up to the profile these settings belong to.
+                        Crumb(help: "\(profile.name)’s settings") {
+                            store.page = .profile
+                            store.site = nil
+                        } label: {
+                            ProfileAvatar(name: profile.name, png: profile.avatarPng, size: 24)
+                        }
+                        Chevron()
+                    }
+                    if nested {
+                        // Up to Websites, which holds this page.
+                        Crumb(help: Page.sites.title) { store.site = nil } label: {
+                            Tile(symbol: Page.sites.symbol, size: 24)
+                        }
+                        Chevron()
+                        Tile(symbol: kind?.symbol ?? (handlers ? HandlersPage.symbol : "globe"), size: 24)
+                        Text(kind?.title ?? origin.map(OriginPage.display) ?? HandlersPage.title)
+                            .font(.system(size: 15, weight: .bold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Tile(symbol: store.page.symbol, size: 24)
+                        Text(store.page.title)
+                            .font(.system(size: 15, weight: .bold))
+                            .lineLimit(1)
+                    }
                 }
                 Spacer()
             }
@@ -594,5 +641,33 @@ private struct Detail: View {
             // Clear of Back and Forward, which the window's toolbar holds.
             .padding(.trailing, 96)
         }
+    }
+}
+
+/// A step back up the header's path: its icon, which goes there.
+private struct Crumb<Label: View>: View {
+    let help: String
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .opacity(hover ? 1 : 0.85)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+        .onHover { hover = $0 }
+    }
+}
+
+private struct Chevron: View {
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.tertiary)
     }
 }
