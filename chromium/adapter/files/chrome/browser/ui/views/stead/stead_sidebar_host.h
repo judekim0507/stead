@@ -16,6 +16,7 @@
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/stead/stead_sidebar_model.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
@@ -27,6 +28,10 @@ class BrowserWindowInterface;
 class NSEvent;
 #endif
 struct BrowserLayoutParams;
+
+namespace content {
+class WebContents;
+}
 
 namespace views {
 class NativeViewHost;
@@ -150,6 +155,11 @@ class SteadSidebarHost : public TabStripModelObserver {
   // tab's index.
   int ResolveTab(uint64_t tab_id, bool allow_active) const;
 
+  // Puts a tab in the space this window shows (or `space`), saved in the
+  // session.
+  void PlaceInSpace(content::WebContents* contents,
+                    const std::string& space = std::string());
+
   const raw_ptr<BrowserWindowInterface> browser_;
   raw_ptr<views::View> browser_view_;
   raw_ptr<views::NativeViewHost> native_host_ = nullptr;
@@ -186,6 +196,12 @@ class SteadSidebarHost : public TabStripModelObserver {
 
   bool sync_scheduled_ = false;
   std::string last_json_;
+
+  // The space this window shows: where its new tabs go. It follows the
+  // active tab, and the shell as it turns to an empty space.
+  std::string space_;
+  // Local State's spaces, for their names, icons and order.
+  PrefChangeRegistrar spaces_prefs_;
 
   base::WeakPtrFactory<SteadSidebarHost> weak_factory_{this};
 };

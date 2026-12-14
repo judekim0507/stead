@@ -53,6 +53,9 @@
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
 #include "chrome/browser/ui/views/stead/stead_omnibox.h"
 #include "chrome/browser/ui/views/stead/stead_scheme.h"
+#include "chrome/browser/ui/views/stead/stead_space_tag.h"
+#include "chrome/browser/ui/views/stead/stead_spaces.h"
+#include "components/prefs/pref_service.h"
 #include "chrome/browser/ui/views/stead/stead_universal.h"
 #include "chrome/browser/ui/views/stead/stead_web_store.h"
 #include "chrome/browser/ui/views/stead/stead_shell_library.h"
@@ -894,9 +897,36 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
   shell_id_ = shell_id;
 
   browser_->GetTabStripModel()->AddObserver(this);
-  for (int i = 0; i < browser_->GetTabStripModel()->count(); ++i) {
-    stead::SteadWebStore::CreateForWebContents(
-        browser_->GetTabStripModel()->GetWebContentsAt(i));
+  {
+    // Opens on the active tab's space, else the first. Tabs from before
+    // spaces (or restored without one) join it.
+    const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+    if (!spaces.empty()) {
+      space_ = spaces.front().id;
+    }
+    TabStripModel* const model = browser_->GetTabStripModel();
+    if (tabs::TabInterface* active = model->GetActiveTab();
+        active && !model->IsTabPinned(model->GetIndexOfTab(active))) {
+      const std::string tag = SpaceOf(active->GetContents());
+      if (std::ranges::any_of(spaces, [&](const SpaceInfo& space) {
+            return space.id == tag;
+          })) {
+        space_ = tag;
+      }
+    }
+    for (int i = 0; i < model->count(); ++i) {
+      content::WebContents* const contents = model->GetWebContentsAt(i);
+      stead::SteadWebStore::CreateForWebContents(contents);
+      if (SpaceOf(contents).empty()) {
+        PlaceInSpace(contents);
+      }
+    }
+    if (PrefService* state = g_browser_process->local_state()) {
+      spaces_prefs_.Init(state);
+      spaces_prefs_.Add(kSpacesPref,
+                        base::BindRepeating(&SteadSidebarHost::ScheduleSync,
+                                            weak_factory_.GetWeakPtr()));
+    }
   }
   observing_ = true;
 
@@ -1562,6 +1592,19 @@ void SteadSidebarHost::OnTabStripModelChanged(
   if (change.type() == TabStripModelChange::kInserted) {
     for (const auto& inserted : change.GetInsert()->contents) {
       stead::SteadWebStore::CreateForWebContents(inserted.contents);
+      // New tabs open in the space shown; restored ones keep theirs.
+      if (SpaceOf(inserted.contents).empty()) {
+        PlaceInSpace(inserted.contents);
+      }
+    }
+  }
+  // The window shows the active tab's space (pins belong to every space).
+  if (selection.active_tab_changed() && selection.new_tab &&
+      !tab_strip_model->IsTabPinned(
+          tab_strip_model->GetIndexOfTab(selection.new_tab))) {
+    if (std::string tag = SpaceOf(selection.new_tab->GetContents());
+        !tag.empty()) {
+      space_ = std::move(tag);
     }
   }
   if (selection.active_tab_changed()) {
@@ -1599,6 +1642,12 @@ void SteadSidebarHost::OnTabChangedAt(tabs::TabInterface* tab,
 
 void SteadSidebarHost::OnTabPinnedStateChanged(tabs::TabInterface* tab,
                                                int index) {
+  // Unpinned, a tab lands in the space it is dropped into: the one shown.
+  TabStripModel* const model = browser_->GetTabStripModel();
+  if (tab && model && model->ContainsIndex(index) &&
+      !model->IsTabPinned(index)) {
+    PlaceInSpace(tab->GetContents());
+  }
   ScheduleSync();
 }
 
@@ -1637,12 +1686,48 @@ void SteadSidebarHost::SyncNow() {
   api_->sync(shell_id_, last_json_.c_str());
 }
 
+void SteadSidebarHost::PlaceInSpace(content::WebContents* contents,
+                                    const std::string& space) {
+  const std::string& id = space.empty() ? space_ : space;
+  if (!contents || id.empty() || SpaceOf(contents) == id) {
+    return;
+  }
+  TagSpace(contents, id);
+  // Its window and tab ids may not be set yet while it is being inserted.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<content::WebContents> contents) {
+            if (contents) {
+              SaveSpaceInSession(contents.get());
+            }
+          },
+          contents->GetWeakPtr()));
+}
+
 WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
   WindowSnapshot snapshot;
   snapshot.insecure = insecure && insecure.Run();
   TabStripModel* const model = browser_->GetTabStripModel();
   if (!model) {
     return snapshot;
+  }
+  // The profile's spaces. A tab whose space went away (deleted, or given to
+  // another profile) joins the first.
+  const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+  const auto known = [&](const std::string& id) {
+    return std::ranges::any_of(
+        spaces, [&](const SpaceInfo& space) { return space.id == id; });
+  };
+  if (!spaces.empty()) {
+    if (!known(space_)) {
+      space_ = spaces.front().id;
+    }
+    for (const SpaceInfo& space : spaces) {
+      snapshot.spaces.push_back(
+          {.id = space.id, .name = space.name, .icon = space.icon});
+    }
+    snapshot.space = space_;
   }
   snapshot.tabs.reserve(static_cast<size_t>(model->count()));
   for (int index = 0; index < model->count(); ++index) {
@@ -1676,6 +1761,13 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     entry.url = contents->GetVisibleURL().possibly_invalid_spec();
     entry.pinned = model->IsTabPinned(index);
     entry.loading = contents->IsLoading();
+    if (!spaces.empty()) {
+      entry.space = SpaceOf(contents);
+      if (!known(entry.space)) {
+        PlaceInSpace(contents, spaces.front().id);
+        entry.space = spaces.front().id;
+      }
+    }
     snapshot.tabs.push_back(std::move(entry));
   }
   for (auto it = objc_->icons.begin(); it != objc_->icons.end();) {
@@ -1899,6 +1991,34 @@ void SteadSidebarHost::HandleAction(std::string action,
         model->CloseWebContentsAt(
             index, TabCloseTypes::CLOSE_USER_GESTURE |
                        TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+      }
+      return;
+    }
+    case ActionType::kSpace:
+      // Turned to (from a swipe or a dot); its tab follows, or a new one.
+      for (const SpaceInfo& space : SpacesFor(browser_->GetProfile())) {
+        if (space.id == value) {
+          space_ = value;
+          ScheduleSync();
+        }
+      }
+      return;
+    case ActionType::kSpaceNew:
+      if (IsValidSpaceId(value)) {
+        AddSpace({.id = value,
+                  .name = NextSpaceName(),
+                  .profile = ProfileKey(browser_->GetProfile())});
+      }
+      return;
+    case ActionType::kSpaceMove: {
+      const int index = ResolveTab(tab_id, /*allow_active=*/false);
+      const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+      if (model->ContainsIndex(index) &&
+          std::ranges::any_of(spaces, [&](const SpaceInfo& space) {
+            return space.id == value;
+          })) {
+        PlaceInSpace(model->GetWebContentsAt(index), value);
+        ScheduleSync();
       }
       return;
     }

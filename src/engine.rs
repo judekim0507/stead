@@ -39,6 +39,20 @@ pub struct Snapshot {
     /// Present while the address field is being edited.
     #[serde(default)]
     pub omnibox: Option<Omnibox>,
+    /// The window's spaces, in order, and the one it shows.
+    #[serde(default)]
+    pub spaces: Vec<SpaceInfo>,
+    #[serde(default)]
+    pub space: String,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct SpaceInfo {
+    pub id: String,
+    pub name: String,
+    /// An emoji; empty for a dot.
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +119,9 @@ pub struct Tab {
     pub url: String,
     pub pinned: bool,
     pub loading: bool,
+    /// Its space's id; empty without spaces.
+    #[serde(default)]
+    pub space: String,
     #[serde(skip)]
     pub favicon: Option<Arc<gpui::RenderImage>>,
 }
@@ -224,6 +241,10 @@ impl Shell {
                 accents: HashMap::new(),
             },
         );
+        // Test hook: BLUE_SCRIPT drives the first window, as in the prototype.
+        if self.windows.len() == 1 && std::env::var_os("BLUE_SCRIPT").is_some() {
+            self.app.update(crate::script::run);
+        }
         id
     }
 }

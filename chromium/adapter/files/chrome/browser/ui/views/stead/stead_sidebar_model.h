@@ -39,6 +39,7 @@ struct TabSnapshot {
   std::string url;    // Canonical spec.
   bool pinned = false;
   bool loading = false;
+  std::string space;  // Its space's id; empty without spaces.
 
   bool operator==(const TabSnapshot&) const = default;
 };
@@ -65,8 +66,20 @@ struct SiteSnapshot {
   bool operator==(const SiteSnapshot&) const = default;
 };
 
+// One of the window's spaces, in order.
+struct SpaceSnapshot {
+  std::string id;
+  std::string name;  // UTF-8.
+  std::string icon;  // An emoji, or empty for a dot.
+
+  bool operator==(const SpaceSnapshot&) const = default;
+};
+
 struct WindowSnapshot {
   std::vector<TabSnapshot> tabs;
+  // The window's spaces and the one it shows; none before they load.
+  std::vector<SpaceSnapshot> spaces;
+  std::string space;
   uint64_t active = 0;
   // In strip order, only for multi-selection.
   std::vector<uint64_t> selected;
@@ -116,6 +129,9 @@ enum class ActionType {
   kSuggestion,
   kSuggestionPoint,
   kOmniboxPanel,
+  kSpace,
+  kSpaceNew,
+  kSpaceMove,
 };
 
 std::optional<ActionType> ParseActionType(std::string_view action);

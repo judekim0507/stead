@@ -69,6 +69,10 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
     AppendBool("pinned", tab.pinned, &out);
     out.push_back(',');
     AppendBool("loading", tab.loading, &out);
+    if (!tab.space.empty()) {
+      out.push_back(',');
+      AppendString("space", tab.space, &out);
+    }
     out.push_back('}');
   }
   out.append("],");
@@ -88,6 +92,25 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
       out.append(base::NumberToString(id));
     }
     out.push_back(']');
+  }
+  if (!snapshot.spaces.empty()) {
+    out.append(",\"spaces\":[");
+    bool first_space = true;
+    for (const SpaceSnapshot& space : snapshot.spaces) {
+      if (!first_space) {
+        out.push_back(',');
+      }
+      first_space = false;
+      out.push_back('{');
+      AppendString("id", space.id, &out);
+      out.push_back(',');
+      AppendString("name", space.name, &out);
+      out.push_back(',');
+      AppendString("icon", space.icon, &out);
+      out.push_back('}');
+    }
+    out.append("],");
+    AppendString("space", snapshot.space, &out);
   }
   if (snapshot.insecure) {
     out.push_back(',');
@@ -167,6 +190,9 @@ std::optional<ActionType> ParseActionType(std::string_view action) {
       {"suggestion", ActionType::kSuggestion},
       {"suggestion-point", ActionType::kSuggestionPoint},
       {"omnibox-panel", ActionType::kOmniboxPanel},
+      {"space", ActionType::kSpace},
+      {"space-new", ActionType::kSpaceNew},
+      {"space-move", ActionType::kSpaceMove},
   };
   for (const auto& entry : kActions) {
     if (entry.name == action) {

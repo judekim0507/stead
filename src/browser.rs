@@ -519,6 +519,11 @@ enum Row {
 
 /// A space's tabs while another space is shown, and its place in them.
 struct Space {
+    /// Chromium's id for it; empty in the prototype.
+    id: String,
+    name: SharedString,
+    /// An emoji drawn for its dot; empty for the dot.
+    icon: SharedString,
     tabs: Vec<Item>,
     selection: Option<Id>,
     scroll: f32,
@@ -527,9 +532,19 @@ struct Space {
 impl Space {
     fn new(tabs: Vec<Item>) -> Self {
         Self {
+            id: String::new(),
+            name: SharedString::default(),
+            icon: SharedString::default(),
             selection: tabs.first().map(|item| item.id),
             tabs,
             scroll: 0.,
+        }
+    }
+
+    fn with_id(id: String) -> Self {
+        Self {
+            id,
+            ..Self::new(Vec::new())
         }
     }
 }
@@ -619,6 +634,10 @@ pub struct Browser {
     tabs: Vec<Item>,
     spaces: Vec<Space>,
     space: usize,
+    /// The space Chromium last said it shows: followed when it changes.
+    reported_space: String,
+    /// Spaces made here that Chromium has yet to list.
+    pending_spaces: Vec<String>,
     /// The spaces side by side, one sidebar wide each, and where the view
     /// is along them (in spaces). Fingers drag it; a release or a click
     /// springs it to a space; whichever space is mostly in view is current.
@@ -704,11 +723,81 @@ impl Browser {
         self.pinned.clear();
         self.tabs.clear();
         self.spaces.truncate(1);
+        self.space = 0;
+        self.reported_space.clear();
+        self.pending_spaces.clear();
         self.selection = None;
         self.session = Some(session);
         self.layout_slots();
         self.settle();
         cx.notify();
+    }
+
+    /// Takes Chromium's list of spaces: their order, names and icons. Each
+    /// keeps its tabs, scroll and selection by id. The shown one stays shown
+    /// wherever it moves to, unless Chromium turns to another or it is gone.
+    fn reconcile_spaces(&mut self, listed: &[crate::engine::SpaceInfo], shown: &str) -> bool {
+        self.pending_spaces
+            .retain(|id| !listed.iter().any(|space| &space.id == id));
+        let current = self.spaces[self.space].id.clone();
+        let before: Vec<String> = self.spaces.iter().map(|space| space.id.clone()).collect();
+        let old_index = self.space;
+        let mut old: Vec<Option<Space>> =
+            std::mem::take(&mut self.spaces).into_iter().map(Some).collect();
+        let mut take = |id: &str| {
+            old.iter_mut()
+                .find(|space| space.as_ref().is_some_and(|space| space.id == id))
+                .and_then(Option::take)
+                .unwrap_or_else(|| Space::with_id(id.to_owned()))
+        };
+        let mut spaces: Vec<Space> = listed
+            .iter()
+            .map(|info| {
+                let mut space = take(&info.id);
+                space.name = info.name.clone().into();
+                space.icon = info.icon.clone().into();
+                space
+            })
+            .collect();
+        // Made here a moment ago, before Chromium heard of it.
+        for id in &self.pending_spaces {
+            spaces.push(take(id));
+        }
+        self.spaces = spaces;
+        let changed = self.spaces.iter().map(|space| &space.id).ne(before.iter());
+
+        trace!(
+            "spaces {:?} shown {shown} pending {:?}",
+            listed.iter().map(|space| &space.name).collect::<Vec<_>>(),
+            self.pending_spaces
+        );
+        let followed = shown != self.reported_space;
+        self.reported_space = shown.to_owned();
+        let from = self.spaces.iter().position(|space| space.id == current);
+        let to = followed
+            .then(|| self.spaces.iter().position(|space| space.id == shown))
+            .flatten()
+            .or(from)
+            .or_else(|| self.spaces.iter().position(|space| space.id == shown))
+            .unwrap_or(0);
+        match from {
+            Some(from) => {
+                self.space = from;
+                self.enter_space(to);
+            }
+            None => {
+                // The shown space is gone; its tabs are sorted anew.
+                self.space = to;
+                self.load_space(to);
+            }
+        }
+        let moved = self.space != old_index || from.is_none() || from != Some(to);
+        if moved {
+            self.strip.snap(self.space as f32);
+            self.turn_from = None;
+            self.swipe = None;
+        }
+        changed || moved
     }
 
     pub fn sync_tabs(&mut self, mut snapshot: crate::engine::Snapshot, cx: &mut Context<Self>) {
@@ -776,10 +865,18 @@ impl Browser {
         self.strip_order.clear();
         self.strip_order
             .extend(snapshot.tabs.iter().map(|tab| tab.id));
+        if !snapshot.spaces.is_empty() {
+            changed |= self.reconcile_spaces(&snapshot.spaces, &snapshot.space);
+        }
+        let by_id = !snapshot.spaces.is_empty();
         let incoming = if self.spaces.len() == 1 {
             snapshot.tabs
         } else {
-            let (visible, peers) = partition_tabs(&self.spaces, self.space, snapshot.tabs);
+            let (visible, peers) = if by_id {
+                partition_by_space(&self.spaces, self.space, snapshot.tabs)
+            } else {
+                partition_tabs(&self.spaces, self.space, snapshot.tabs)
+            };
             for (ix, tabs) in peers.into_iter().enumerate() {
                 if ix == self.space {
                     continue;
@@ -883,6 +980,25 @@ fn live_extent(tabs: &[Item], active: Id, selected: &[Id]) -> Option<Id> {
         .map(|tab| tab.id)
         .eq(selected.iter().copied())
         .then_some(other)
+}
+
+/// Chromium's spaces: each tab names its own. Pins, and tabs of a space not
+/// (yet) listed, show in the current one.
+#[cfg(target_os = "macos")]
+fn partition_by_space(
+    spaces: &[Space],
+    current: usize,
+    incoming: Vec<crate::engine::Tab>,
+) -> (Vec<crate::engine::Tab>, Vec<Vec<crate::engine::Tab>>) {
+    let mut peers: Vec<Vec<_>> = (0..spaces.len()).map(|_| Vec::new()).collect();
+    let mut visible = Vec::new();
+    for tab in incoming {
+        match spaces.iter().position(|space| space.id == tab.space) {
+            Some(ix) if !tab.pinned && ix != current => peers[ix].push(tab),
+            _ => visible.push(tab),
+        }
+    }
+    (visible, peers)
 }
 
 /// The active space's items are held by Browser, not duplicated in spaces.
@@ -1098,6 +1214,8 @@ impl Browser {
             tabs: Vec::new(),
             spaces: vec![Space::new(Vec::new())],
             space: 0,
+            reported_space: String::new(),
+            pending_spaces: Vec::new(),
             strip: Spring::new(0., SWIPE_OMEGA).with_rest(0.0004),
             swipe: None,
             turn_from: None,
@@ -1476,24 +1594,31 @@ impl Browser {
         for item in &mut tabs {
             item.y.snap(item.y.target());
         }
-        self.spaces[from] = Space {
-            tabs,
-            selection: self.selection,
-            scroll: self.scroll.position(),
-        };
-        let space = std::mem::replace(&mut self.spaces[to], Space::new(Vec::new()));
-        self.tabs = space.tabs;
+        let scroll = self.scroll.position();
+        let left = &mut self.spaces[from];
+        left.tabs = tabs;
+        left.selection = self.selection;
+        left.scroll = scroll;
+        self.load_space(to);
+    }
+
+    /// Shows space `to`'s tabs, taking them out of `spaces`.
+    fn load_space(&mut self, to: usize) {
+        let space = &mut self.spaces[to];
+        let tabs = std::mem::take(&mut space.tabs);
+        let selection = space.selection.take();
+        let scroll = std::mem::take(&mut space.scroll);
+        self.tabs = tabs;
         self.space = to;
         self.extent = None;
         // Its last selection, if that is still around.
-        self.selection = space
-            .selection
+        self.selection = selection
             .filter(|&id| self.find(id).is_some())
             .or_else(|| self.tabs.first().map(|item| item.id));
         // Its height is known now; the measured one arrives next frame.
         let content = list_height(self.tabs.len() as f32);
         self.content.set(content);
-        self.scroll.restore(space.scroll, content);
+        self.scroll.restore(scroll, content);
         self.hovered_row = None;
         // The glass appears in place on the new list instead of gliding
         // in from the old one.
@@ -1511,15 +1636,20 @@ impl Browser {
     }
 
     fn new_space(&mut self, cx: &mut Context<Self>) {
+        trace!("new space (of {}, drag {})", self.spaces.len(), self.drag.is_some());
         if self.spaces.len() >= 8 || self.drag.is_some() {
             return;
         }
-        let tabs = if self.hosted() {
-            Vec::new()
+        if self.hosted() {
+            // Chromium names it; until it lists it, it waits as pending.
+            let id = new_space_id();
+            self.command("space-new", 0, &id);
+            self.pending_spaces.push(id.clone());
+            self.spaces.push(Space::with_id(id));
         } else {
-            vec![self.new_item(Site::new("New Tab", "", 0x6b7280))]
-        };
-        self.spaces.push(Space::new(tabs));
+            let tabs = vec![self.new_item(Site::new("New Tab", "", 0x6b7280))];
+            self.spaces.push(Space::new(tabs));
+        }
         self.switch_space(self.spaces.len() - 1, cx);
     }
 
@@ -2225,6 +2355,10 @@ impl Render for Browser {
             );
             self.enter_space(in_view);
             if self.hosted() {
+                let space = self.spaces[self.space].id.clone();
+                if !space.is_empty() {
+                    self.command("space", 0, &space);
+                }
                 if let Some(id) = self.selection {
                     self.command("activate", id, "");
                 } else {
@@ -2512,7 +2646,8 @@ impl Render for Browser {
             .text_color(white(0.9))
             .text_size(px(13.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                trace!("mouse down at {:?}", event.position);
                 this.just_dragged = false;
             }))
             // Moves anywhere, even past the window's edge mid-drag.
@@ -3642,8 +3777,13 @@ impl Browser {
                 // Lit by how much of its space is in view, so the
                 // light slides along under the fingers.
                 let lit = (1. - (self.strip.value - ix as f32).abs()).clamp(0., 1.);
+                let name = self.spaces[ix].name.clone();
+                let glyph = self.spaces[ix].icon.clone();
                 div()
                     .id(("space", ix))
+                    .when(!name.is_empty(), |dot| {
+                        dot.tooltip(move |_, cx| cx.new(|_| Tip(name.clone())).into())
+                    })
                     .group("space-dot")
                     .size(px(18.))
                     .flex()
@@ -3655,12 +3795,19 @@ impl Browser {
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.switch_space(ix, cx)),
                     )
-                    .child(
+                    .child(if glyph.is_empty() {
                         div()
                             .size(px(6.))
                             .rounded_full()
-                            .bg(white(lerp(0.25, 0.8, lit))),
-                    )
+                            .bg(white(lerp(0.25, 0.8, lit)))
+                    } else {
+                        // An emoji, dimmed like an unlit dot.
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(14.))
+                            .opacity(lerp(0.45, 1., lit))
+                            .child(glyph)
+                    })
             })))
             .child(
                 glyph_button("new-space", "+")
@@ -3882,6 +4029,34 @@ fn disabled_button(id: &'static str, icon: gpui::Svg) -> impl IntoElement {
         .justify_center()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(icon.text_color(white(0.22)))
+}
+
+/// A space's name over its dot.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgb(0x2b2b2d))
+            .border_1()
+            .border_color(white(0.1))
+            .text_size(px(12.))
+            .text_color(white(0.9))
+            .child(self.0.clone())
+    }
+}
+
+/// A fresh id for a space made here: hex, as Chromium takes them.
+fn new_space_id() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    format!("{nanos:016x}-{:04x}", COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
 fn glyph_button(id: &'static str, glyph: impl IntoElement) -> gpui::Stateful<gpui::Div> {
@@ -4111,6 +4286,7 @@ mod live_tests {
             title: "Example".into(),
             pinned: false,
             loading: false,
+            space: String::new(),
             favicon: None,
         }
     }
@@ -4140,6 +4316,25 @@ mod live_tests {
         assert_eq!(visible.iter().map(|t| t.id).collect::<Vec<_>>(), [3, 5]);
         assert_eq!(peers[0].iter().map(|t| t.id).collect::<Vec<_>>(), [4]);
         assert!(peers[1].is_empty());
+    }
+
+    #[test]
+    fn chromium_spaces_place_tabs_by_their_space_and_keep_pins_shown() {
+        let spaces = [Space::with_id("a".into()), Space::with_id("b".into())];
+        let in_space = |id, space: &str| Tab {
+            space: space.into(),
+            ..tab(id)
+        };
+        let mut pin = in_space(1, "b");
+        pin.pinned = true;
+        let (visible, peers) = partition_by_space(
+            &spaces,
+            0,
+            vec![pin, in_space(2, "a"), in_space(3, "b"), in_space(4, "gone")],
+        );
+        assert_eq!(visible.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 2, 4]);
+        assert!(peers[0].is_empty());
+        assert_eq!(peers[1].iter().map(|t| t.id).collect::<Vec<_>>(), [3]);
     }
 
     #[test]

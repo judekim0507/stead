@@ -1,0 +1,76 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2101,6 +2101,9 @@
+       policy::policy_prefs::kLocalNetworkAccessPermissionsPolicyDefaultEnabled,
+       false);
+ 
++  // Stead: the spaces, in order (chrome/browser/ui/views/stead/stead_spaces.cc).
++  registry->RegisterListPref("stead.spaces");
++
+   // This is intentionally last.
+   RegisterLocalStatePrefsForMigration(registry);
+ }
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/sessions/session_service_base.h"
+ 
++#include "chrome/browser/ui/views/stead/stead_space_tag.h"
++
+ #include <stddef.h>
+ 
+ #include <memory>
+@@ -676,6 +678,13 @@
+         sessions::CreatePinnedStateCommand(session_id, true));
+   }
+ 
++  // Stead: the tab's space outlives a rewrite of the session file.
++  if (std::string space = stead::SpaceOf(tab); !space.empty()) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(
++            session_id, stead::kSpaceExtraDataKey, space));
++  }
++
+   // Record the association between the sessionStorage namespace and the tab.
+   content::SessionStorageNamespaceHandle* session_storage_namespace =
+       tab->GetController().GetDefaultSessionStorageNamespace();
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/stead/stead_space_tag.h"
+ #include "chrome/browser/ui/webui_browser/webui_browser.h"
+ #include "chrome/common/buildflags.h"
+ #include "components/sessions/content/content_serialized_navigation_builder.h"
+@@ -84,6 +85,7 @@
+                                extension_app_id);
+ 
+   glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);
++  stead::RestoreSpaceFromExtraData(web_contents.get(), extra_data);
+   contextual_tasks::ContextualTasksTabRestoreData::RestoreFromExtraData(
+       web_contents.get(), extra_data);
+   send_tab_to_self::SendTabToSelfActivationTracker::RestoreFromExtraData(
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -61,6 +61,7 @@
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/session_storage_namespace_handle.h"
+ #include "content/public/browser/web_contents.h"
++#include "chrome/browser/ui/views/stead/stead_space_tag.h"
+ #include "ui/base/mojom/window_show_state.mojom.h"
+ 
+ using content::NavigationController;
+@@ -201,6 +202,10 @@
+   tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(index);
+ 
+   glic::PopulateGlicExtraData(tab, &extra_data);
++  // Stead: a reopened tab returns to its space.
++  if (std::string space = stead::SpaceOf(tab->GetContents()); !space.empty()) {
++    extra_data[stead::kSpaceExtraDataKey] = space;
++  }
+   if (auto* contextual_tasks_controller =
+           contextual_tasks::ContextualTasksPanelController::From(
+               &browser_.get())) {
