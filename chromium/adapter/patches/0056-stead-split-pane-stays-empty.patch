@@ -13,3 +13,15 @@
      this.allEligibleTabs_.sort((a, b) => {
        const tabA = a.tab as Tab;
        const tabB = b.tab as Tab;
+--- a/chrome/browser/resources/tab_search/split_new_tab_page.html
++++ b/chrome/browser/resources/tab_search/split_new_tab_page.html
+@@ -8,7 +8,8 @@
+   <style>
+     html,
+     body {
+-      background-color: var(--color-split-view-background);
++      /* Stead: the ground of an empty page, as a new tab has. */
++      background-color: rgb(30, 30, 30);
+       height: 100%;
+       margin: 0;
+     }
