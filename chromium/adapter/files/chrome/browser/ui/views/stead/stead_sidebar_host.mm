@@ -35,6 +35,8 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "ui/base/clipboard/clipboard_buffer.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -2312,6 +2314,149 @@ void SteadSidebarHost::SpaceMenu(const std::string& id, double x, double y) {
                           inView:objc_->container];
 }
 
+void SteadSidebarHost::TabMenu(uint64_t tab_id, double x, double y) {
+  TabStripModel* const model = browser_->GetTabStripModel();
+  const int index = ResolveTab(tab_id, /*allow_active=*/false);
+  if (!objc_ || !objc_->container || !model || !model->ContainsIndex(index)) {
+    return;
+  }
+  content::WebContents* const contents = model->GetWebContentsAt(index);
+  const bool pinned = model->IsTabPinned(index);
+  const std::string space = SpaceOf(contents);
+  auto weak = weak_factory_.GetWeakPtr();
+  // Each runs once the menu has closed, on the tab wherever it is by then.
+  const auto action = [weak, tab_id](std::string name, std::string value) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&SteadSidebarHost::HandleAction, weak,
+                                  std::move(name), tab_id, std::move(value)));
+  };
+  const auto command = [weak, tab_id](TabCommand which) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&SteadSidebarHost::RunTabCommand, weak,
+                                  tab_id, which));
+  };
+  const auto item = [](NSString* title, void (^run)(void)) {
+    return [[SteadBlockItem alloc] initWithTitle:title run:run];
+  };
+  // The other tabs of this space the close items would take.
+  int others = 0;
+  int below = 0;
+  for (int i = 0; i < model->count(); ++i) {
+    if (i != index && !model->IsTabPinned(i) &&
+        SpaceOf(model->GetWebContentsAt(i)) == space) {
+      ++others;
+      below += i > index;
+    }
+  }
+
+  NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
+  menu.autoenablesItems = NO;
+  [menu addItem:item(@"Reload", ^{ command(TabCommand::kReload); })];
+  [menu addItem:item(@"Duplicate", ^{ command(TabCommand::kDuplicate); })];
+  [menu addItem:item(pinned ? @"Unpin Tab" : @"Pin Tab", ^{
+          action("pin", pinned ? "0" : "1");
+        })];
+  const bool muted = contents->IsAudioMuted();
+  [menu addItem:item(muted ? @"Unmute Tab" : @"Mute Tab", ^{
+          action("mute", muted ? "0" : "1");
+        })];
+  [menu addItem:NSMenuItem.separatorItem];
+  [menu addItem:item(@"Copy Link", ^{ command(TabCommand::kCopyLink); })];
+  // Another space of the same data takes it; pinned tabs show in them all.
+  if (!pinned) {
+    const std::vector<SpaceInfo> spaces = SpacesFor(
+        Profile::FromBrowserContext(contents->GetBrowserContext()));
+    NSMenu* move = [[NSMenu alloc] initWithTitle:@""];
+    move.autoenablesItems = NO;
+    for (const SpaceInfo& other : spaces) {
+      if (other.id == space) {
+        continue;
+      }
+      const std::string id = other.id;
+      [move addItem:item(other.name.empty()
+                             ? @"Untitled Space"
+                             : base::SysUTF8ToNSString(other.name),
+                         ^{
+                           action("space-move", id);
+                         })];
+    }
+    if (move.numberOfItems > 0) {
+      NSMenuItem* parent = [[NSMenuItem alloc] initWithTitle:@"Move to Space"
+                                                      action:nil
+                                               keyEquivalent:@""];
+      parent.submenu = move;
+      [menu addItem:parent];
+    }
+  }
+  [menu addItem:NSMenuItem.separatorItem];
+  [menu addItem:item(@"Close Tab", ^{ action("close", ""); })];
+  if (!pinned) {
+    SteadBlockItem* close_others =
+        item(@"Close Other Tabs", ^{ command(TabCommand::kCloseOthers); });
+    close_others.enabled = others > 0;
+    [menu addItem:close_others];
+    SteadBlockItem* close_below =
+        item(@"Close Tabs Below", ^{ command(TabCommand::kCloseBelow); });
+    close_below.enabled = below > 0;
+    [menu addItem:close_below];
+  }
+  [menu popUpMenuPositioningItem:nil
+                      atLocation:Anchor(objc_->container, x, y).origin
+                          inView:objc_->container];
+}
+
+void SteadSidebarHost::RunTabCommand(uint64_t tab_id, TabCommand which) {
+  TabStripModel* const model = browser_->GetTabStripModel();
+  const int index = ResolveTab(tab_id, /*allow_active=*/false);
+  if (!model || !model->ContainsIndex(index) || browser_->IsDeleteScheduled()) {
+    return;
+  }
+  content::WebContents* const contents = model->GetWebContentsAt(index);
+  switch (which) {
+    case TabCommand::kReload:
+      contents->GetController().Reload(content::ReloadType::NORMAL,
+                                       /*check_for_repost=*/true);
+      return;
+    case TabCommand::kDuplicate:
+      chrome::DuplicateTabAt(browser_, index);
+      return;
+    case TabCommand::kCopyLink:
+      ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
+          .WriteText(base::UTF8ToUTF16(contents->GetVisibleURL().spec()));
+      return;
+    case TabCommand::kCloseOthers:
+    case TabCommand::kCloseBelow: {
+      if (model->closing_all() || !model->delegate()->IsTabStripEditable()) {
+        return;
+      }
+      // Within this space: the strip holds every space's tabs. The tab
+      // stays and shows, so none of another space is picked to follow.
+      const std::string space = SpaceOf(contents);
+      std::vector<content::WebContents*> closing;
+      for (int i = 0; i < model->count(); ++i) {
+        if (i != index && !model->IsTabPinned(i) &&
+            (which == TabCommand::kCloseOthers || i > index) &&
+            SpaceOf(model->GetWebContentsAt(i)) == space) {
+          closing.push_back(model->GetWebContentsAt(i));
+        }
+      }
+      if (closing.empty()) {
+        return;
+      }
+      model->ActivateTabAt(index);
+      for (content::WebContents* const tab : closing) {
+        const int at = model->GetIndexOfWebContents(tab);
+        if (model->ContainsIndex(at)) {
+          model->CloseWebContentsAt(
+              at, TabCloseTypes::CLOSE_USER_GESTURE |
+                      TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+        }
+      }
+      return;
+    }
+  }
+}
+
 void SteadSidebarHost::EditSpace(const std::string& id, double x, double y) {
   const std::vector<SpaceInfo> spaces = ListedSpaces();
   auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
@@ -2998,6 +3143,17 @@ void SteadSidebarHost::HandleAction(std::string action,
       if (at.size() == 2 && base::StringToDouble(at[0], &x) &&
           base::StringToDouble(at[1], &y)) {
         NewSpace(x, y);
+      }
+      return;
+    }
+    case ActionType::kTabMenu: {
+      const std::vector<std::string> at = base::SplitString(
+          value, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
+      double x = 0;
+      double y = 0;
+      if (at.size() == 2 && base::StringToDouble(at[0], &x) &&
+          base::StringToDouble(at[1], &y)) {
+        TabMenu(tab_id, x, y);
       }
       return;
     }

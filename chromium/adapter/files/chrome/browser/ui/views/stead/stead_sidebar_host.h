@@ -212,6 +212,17 @@ class SteadSidebarHost : public TabStripModelObserver,
                    const std::string& color,
                    const std::string& share);
   void SpaceMenu(const std::string& id, double x, double y);
+  // A tab's menu, from a right click on its row or tile, and what its items
+  // do that the shell's own actions don't.
+  enum class TabCommand {
+    kReload,
+    kDuplicate,
+    kCopyLink,
+    kCloseOthers,
+    kCloseBelow,
+  };
+  void TabMenu(uint64_t tab_id, double x, double y);
+  void RunTabCommand(uint64_t tab_id, TabCommand which);
   void EditSpace(const std::string& id, double x, double y);
   void MoveSpaceBy(const std::string& id, int delta);
   void DeleteSpace(const std::string& id);

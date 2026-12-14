@@ -3530,6 +3530,13 @@ impl Browser {
                                     }),
                                 )
                             })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.tab_menu(id, event);
+                                }),
+                            )
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if !this.just_dragged {
                                     this.select(id, cx)
@@ -3627,6 +3634,15 @@ impl Browser {
                 }))
             })
             .into_any_element()
+    }
+
+    /// Chromium's menu for a tab, where it was right-clicked: reload,
+    /// duplicate, pin, mute, copy its link, move it to another space, close.
+    fn tab_menu(&self, id: Id, event: &MouseDownEvent) {
+        if self.hosted() {
+            let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+            self.command("tab-menu", id, &format!("{x},{y}"));
+        }
     }
 
     /// A tab's speaker: shown while it plays sound or is muted; a click
@@ -3777,6 +3793,13 @@ impl Browser {
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| this.close_tab(id, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.tab_menu(id, event);
+                }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.standard_click() && !this.just_dragged {

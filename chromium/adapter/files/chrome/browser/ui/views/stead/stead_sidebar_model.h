@@ -134,6 +134,7 @@ enum class ActionType {
   kMove,
   kPin,
   kMute,
+  kTabMenu,
   kWidth,
   kSuggestion,
   kSuggestionPoint,
