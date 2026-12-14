@@ -290,9 +290,23 @@ std::u16string SteadOmnibox::FieldText(size_t* completion) const {
   return SteadDisplayURL(match->fill_into_edit);
 }
 
+namespace {
+
+// Chrome's tips ("Type @history to…") and message-only rows can't be
+// opened; the sidebar shows only suggestions that go somewhere.
+bool Openable(const AutocompleteMatch& match) {
+  return match.type != omnibox::AutocompleteMatchType::kNullResultMessage &&
+         match.iph_type == IphType::kNone;
+}
+
+}  // namespace
+
 int SteadOmnibox::MatchCount() const {
-  return std::min(static_cast<int>(result().size()),
-                  kMaxRows - static_cast<int>(settings_.size()));
+  const int openable = static_cast<int>(
+      std::ranges::count_if(result(), [](const AutocompleteMatch& match) {
+        return Openable(match);
+      }));
+  return std::min(openable, kMaxRows - static_cast<int>(settings_.size()));
 }
 
 int SteadOmnibox::RowCount() const {
@@ -316,7 +330,12 @@ const AutocompleteMatch* SteadOmnibox::MatchAt(int index) const {
   if (match < 0 || match >= matches) {
     return nullptr;
   }
-  return &result().match_at(static_cast<size_t>(match));
+  for (const AutocompleteMatch& candidate : result()) {
+    if (Openable(candidate) && match-- == 0) {
+      return &candidate;
+    }
+  }
+  return nullptr;
 }
 
 const SteadSettingsMatch* SteadOmnibox::SettingAt(int index) const {

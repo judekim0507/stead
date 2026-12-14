@@ -1,0 +1,78 @@
+--- a/chrome/browser/ui/cocoa/tab_menu_bridge.mm
++++ b/chrome/browser/ui/cocoa/tab_menu_bridge.mm
+@@ -16,6 +16,7 @@
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
++#include "chrome/browser/ui/views/stead/stead_space_tag.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -206,6 +207,10 @@
+   tab_to_menu_item_.clear();
+   dynamic_items_start_ = tabMenu.numberOfItems - recyclable_items.count;
+   for (int i = 0; i < model_->count(); ++i) {
++    // Stead: the window's hidden blank page is not one of its tabs.
++    if (stead::IsEmptyTab(model_->GetWebContentsAt(i))) {
++      continue;
++    }
+     NSMenuItem* item;
+ 
+     if (recyclable_items.count) {
+@@ -282,15 +287,8 @@
+     return;
+   }
+ 
+-  // If a single WebContents is being replaced, just regenerate that one menu
+-  // item.
+-  if (change.type() == TabStripModelChange::kReplaced) {
+-    const TabStripModelChange::Replace* replace = change.GetReplace();
+-    int menu_index = replace->index + dynamic_items_start_;
+-    UpdateItemForWebContents([menu_item_.submenu itemAtIndex:menu_index],
+-                             replace -> new_contents, model_);
+-    return;
+-  }
++  // Stead: a replaced tab's item is rebuilt with the rest, since hidden
++  // blank pages leave tab and item indices apart.
+ 
+   AddDynamicItemsFromModel();
+ }
+--- a/components/sessions/core/tab_restore_service_helper.cc
++++ b/components/sessions/core/tab_restore_service_helper.cc
+@@ -51,6 +51,13 @@
+ namespace sessions {
+ namespace {
+ 
++// Stead: every window keeps a hidden blank page for its empty spaces, marked
++// in the tab's extra data (chrome/browser/ui/views/stead/stead_space_tag.h).
++bool IsSteadBlank(const tab_restore::Tab& tab) {
++  const auto it = tab.extra_data.find("stead.space");
++  return it != tab.extra_data.end() && it->second.starts_with("stead-empty");
++}
++
+ void MaybeAddSplitToGroup(tab_restore::Group& group,
+                           const tab_restore::Tab& tab) {
+   if (tab.split_id.has_value() &&
+@@ -375,6 +382,13 @@
+     if (tab->navigations.empty()) {
+       continue;
+     }
++    // Stead: a window's hidden blank page is not one of its tabs.
++    if (IsSteadBlank(*tab)) {
++      if (tab_index < context->GetSelectedIndex()) {
++        --window->selected_tab_index;
++      }
++      continue;
++    }
+     tab->browser_id = context->GetSessionID().id();
+ 
+     if (tab->group.has_value() &&
+@@ -1833,7 +1847,7 @@
+ }
+ 
+ bool TabRestoreServiceHelper::IsTabInteresting(const Tab& tab) {
+-  if (tab.navigations.empty()) {
++  if (tab.navigations.empty() || IsSteadBlank(tab)) {
+     return false;
+   }
+ 

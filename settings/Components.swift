@@ -315,6 +315,7 @@ struct FlagRow: View {
         Toggle(isOn: store.flag(flag, inverted: inverted)) {
             Labelled(title: title, detail: detail)
         }
+        .accessibilityLabel(title)
     }
 }
 

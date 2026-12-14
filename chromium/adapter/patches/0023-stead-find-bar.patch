@@ -1,0 +1,14 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -1266,7 +1266,10 @@
+     }
+   }
+ 
+-  contents_bounds.Inset(gfx::Insets::TLBR(0, 0, 0, gfx::scrollbar_size()));
++  // Stead: with the sidebar there is no toolbar to hang from, so the bar
++  // floats just inside the page's top corner instead of over its edge.
++  const int top = GetSteadSidebarWidth() > 0 ? 10 : 0;
++  contents_bounds.Inset(gfx::Insets::TLBR(top, 0, 0, gfx::scrollbar_size()));
+   return multi_contents_view_->GetMirroredRect(contents_bounds);
+ }
+ 

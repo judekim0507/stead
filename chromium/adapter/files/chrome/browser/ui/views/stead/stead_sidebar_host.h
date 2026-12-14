@@ -181,6 +181,9 @@ class SteadSidebarHost : public TabStripModelObserver {
   // when `show`); Settle, after Chromium picks a tab itself (closing one),
   // keeps the window in its space: on the nearest of its tabs, else blank.
   void EnsureEmptyTab(bool show);
+  // A new tab is the command bar over the empty page: Chrome's new tab page,
+  // however it was opened (a new window, File > New Tab), gives way to it.
+  void ReplaceNewTabPage(content::WebContents* contents);
   void ScheduleSettle();
   void Settle();
   // The index of the unpinned tab of the shown space nearest `index`, other

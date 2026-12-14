@@ -1,0 +1,20 @@
+--- a/ui/color/mac/native_color_mixers_mac.mm
++++ b/ui/color/mac/native_color_mixers_mac.mm
+@@ -146,6 +146,17 @@
+       // colors.
+       mixer[kColorSysStateTextHighlight] = {system_highlight_color};
+       mixer[kColorSysStateOnTextHighlight] = {kColorSysOnSurface};
++
++      // Stead: default buttons, links, switches and checkboxes take the
++      // Mac's accent colour, with white on it, as in every Mac app.
++      mixer[kColorSysPrimary] = {
++          NSSystemColorToSkColor(NSColor.controlAccentColor)};
++      mixer[kColorSysOnPrimary] = {SK_ColorWHITE};
++      // A prompt's other choices are the Mac's plain push buttons.
++      mixer[kColorSysTonalContainer] = {
++          properties.dark ? SkColorSetA(SK_ColorWHITE, 0x33)
++                          : SkColorSetA(SK_ColorBLACK, 0x12)};
++      mixer[kColorSysOnTonalContainer] = {kColorSysOnSurface};
+     }
+ 
+     if (!properties.high_contrast) {

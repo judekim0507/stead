@@ -1,0 +1,27 @@
+--- a/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
++++ b/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
+@@ -102,8 +102,10 @@
+   enabled_ = enabled;
+   if (enabled) {
+     // Vertical tab strip should stay visible and will not be reparented to the
+-    // tab overlay.
+-    if (separate_tab_strip_ && !browser_view_->ShouldDrawVerticalTabStrip()) {
++    // tab overlay. Stead: nor is a tab strip with no height, as the sidebar
++    // stands in for it; an empty overlay window is not allowed on Mac.
++    if (separate_tab_strip_ && !browser_view_->ShouldDrawVerticalTabStrip() &&
++        browser_view_->tab_strip_view()->height() > 0) {
+       tab_widget_height_ = browser_view_->tab_strip_view()->height();
+       tab_widget_height_ += static_cast<BrowserFrameViewMac*>(
+                                 browser_view_->browser_widget()->GetFrameView())
+@@ -373,7 +375,10 @@
+   // OnViewBoundsChanged does not get called.
+   // tab_overlay_widget size should only be set if we aren't drawing the
+   // vertical tabstrip.
+-  if (separate_tab_strip_ && !browser_view_->ShouldDrawVerticalTabStrip()) {
++  // Stead: only once the tab strip has moved to the overlay, which leaves
++  // the tab widget's height set.
++  if (separate_tab_strip_ && !browser_view_->ShouldDrawVerticalTabStrip() &&
++      tab_widget_height_ > 0) {
+     gfx::Size new_size(bounds.width(), tab_widget_height_);
+     browser_view_->tab_overlay_widget()->SetSize(new_size);
+     browser_view_->tab_overlay_view()->SetSize(new_size);

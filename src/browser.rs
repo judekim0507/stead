@@ -354,6 +354,12 @@ impl Site {
                         let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
                         host.strip_prefix("www.").unwrap_or(host).to_owned()
                     }
+                    // A local file reads as its name, as in the Finder.
+                    ("file", _) => url
+                        .to_file_path()
+                        .ok()
+                        .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+                        .unwrap_or_else(|| "file:".into()),
                     (scheme, Some(host)) => format!("{scheme}://{host}"),
                     (scheme, None) => format!("{scheme}:"),
                 }
@@ -4004,13 +4010,7 @@ fn site_icon(site: &Site, size: f32) -> AnyElement {
                 .into_any_element()
         };
     }
-    let letter: SharedString = site
-        .title
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default()
-        .into();
+    let letter: SharedString = monogram(site).into();
     div()
         .size(px(size))
         .flex_none()
@@ -4024,6 +4024,19 @@ fn site_icon(site: &Site, size: f32) -> AnyElement {
         .font_weight(FontWeight::BOLD)
         .child(letter)
         .into_any_element()
+}
+
+/// A site without a favicon is marked by its domain's first letter, so an
+/// error page ("Privacy error") still reads as the site it stands for; other
+/// pages use their title's.
+fn monogram(site: &Site) -> String {
+    let from_host = !site.host.is_empty() && !site.host.contains("://") && !site.host.ends_with(':');
+    let source = if from_host { &site.host } else { &site.title };
+    source
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default()
 }
 
 fn icon_button(id: &'static str, icon: gpui::Svg) -> gpui::Stateful<gpui::Div> {
@@ -4362,6 +4375,29 @@ mod live_tests {
         let mut new_tab = tab(2);
         new_tab.url = "chrome://newtab/".into();
         assert!(Site::live(new_tab).host.is_empty());
+    }
+
+    #[test]
+    fn local_files_read_as_their_names() {
+        let mut input = tab(1);
+        input.url = "file:///Users/someone/Documents/Read%20Me.pdf".into();
+        input.title = input.url.clone();
+        assert_eq!(Site::live(input).host.as_ref(), "Read Me.pdf");
+        let mut folder = tab(2);
+        folder.url = "file:///".into();
+        assert_eq!(Site::live(folder).host.as_ref(), "file:");
+    }
+
+    #[test]
+    fn monograms_come_from_the_domain_when_there_is_one() {
+        let mut error = tab(1);
+        error.url = "https://expired.badssl.com/".into();
+        error.title = "Privacy error".into();
+        assert_eq!(monogram(&Site::live(error)), "E");
+        let mut page = tab(2);
+        page.url = "chrome://settings/".into();
+        page.title = "settings".into();
+        assert_eq!(monogram(&Site::live(page)), "S");
     }
 
     #[test]

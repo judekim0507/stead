@@ -1,0 +1,30 @@
+--- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+@@ -424,6 +424,27 @@
+ 
+   // Generate return value (enabled state).
+   result->enable = chrome::IsCommandEnabled(browser, tag);
++
++  // Stead: the sidebar has no omnibox decorations, bookmarks bar, toolbar
++  // or Chrome tab strip, so these View menu toggles would do nothing.
++  if (browser_view_->IsSteadSidebarCollapsed().has_value()) {
++    switch (tag) {
++      case IDC_SHOW_BOOKMARK_BAR:
++      case IDC_TOGGLE_FULLSCREEN_TOOLBAR:
++      case IDC_SHOW_FULL_URLS:
++      case IDC_SHOW_GOOGLE_LENS_SHORTCUT:
++      case IDC_SHOW_AI_MODE_OMNIBOX_BUTTON:
++      case IDC_SHOW_SEARCH_TOOLS:
++      case IDC_TOGGLE_VERTICAL_TABS:
++        result->enable = false;
++        result->set_hidden_state = true;
++        result->new_hidden_state = true;
++        return;
++      default:
++        break;
++    }
++  }
++
+   switch (tag) {
+     case IDC_CLOSE_TAB:
+       // Disable "close tab" if the receiving window is not tabbed.

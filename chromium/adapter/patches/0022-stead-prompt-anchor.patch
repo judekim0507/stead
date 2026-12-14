@@ -1,0 +1,21 @@
+--- a/chrome/browser/ui/views/bubble_anchor_util_views.cc
++++ b/chrome/browser/ui/views/bubble_anchor_util_views.cc
+@@ -280,6 +280,18 @@
+         base::NotFatalUntil::M162);
+ 
+   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
++  // Stead: the sidebar stands in for the toolbar, so prompts open at the
++  // page's top leading corner, as without a toolbar, rather than over the
++  // window controls.
++  if (const int sidebar = browser_view->GetSteadSidebarWidth(); sidebar > 0) {
++    constexpr int kSteadPageInset = 12;
++    return gfx::Rect(
++        browser_view->GetBoundsInScreen().origin() +
++            gfx::Vector2d(
++                browser_view->GetMirroredXInView(sidebar + kSteadPageInset),
++                kSteadPageInset),
++        gfx::Size());
++  }
+   // Get position in view (taking RTL UI into account).
+   int x_within_browser_view = browser_view->GetMirroredXInView(
+       bubble_anchor_util::kNoToolbarLeftOffset);

@@ -1113,6 +1113,18 @@ void NameUnnamedProfile() {
   }
 }
 
+// Chrome's new tab page, not yet navigated away from.
+bool IsFreshNewTabPage(content::WebContents* contents) {
+  if (!contents || IsEmptyTab(contents) ||
+      contents->GetController().GetEntryCount() > 1) {
+    return false;
+  }
+  const GURL url = contents->GetVisibleURL();
+  return url.SchemeIs("chrome") &&
+         (url.host() == "newtab" || url.host() == "new-tab-page" ||
+          url.host() == "new-tab-page-third-party");
+}
+
 }  // namespace
 
 std::unique_ptr<SteadSidebarHost> SteadSidebarHost::MaybeCreate(
@@ -1204,6 +1216,10 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
         SaveSpaceInSession(contents);
       } else if (SpaceOf(contents).empty()) {
         PlaceInSpace(contents);
+      }
+      // A new window's first tab comes before the sidebar mounts.
+      if (IsFreshNewTabPage(contents)) {
+        ReplaceNewTabPage(contents);
       }
     }
     // Keep a blank tab so closing the last page leaves the window open.
@@ -1894,6 +1910,9 @@ void SteadSidebarHost::OnTabStripModelChanged(
       } else if (SpaceOf(inserted.contents).empty()) {
         PlaceInSpace(inserted.contents);
       }
+      if (IsFreshNewTabPage(inserted.contents)) {
+        ReplaceNewTabPage(inserted.contents);
+      }
     }
   } else if (change.type() == TabStripModelChange::kReplaced) {
     const auto* replaced = change.GetReplace();
@@ -2385,6 +2404,39 @@ void SteadSidebarHost::EnsureEmptyTab(bool show) {
   AddPage(profile, GURL(url::kAboutBlankURL), show, /*blank=*/true);
 }
 
+void SteadSidebarHost::ReplaceNewTabPage(content::WebContents* contents) {
+  // Not while the tab strip is still telling its observers about the tab.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<SteadSidebarHost> host,
+             base::WeakPtr<content::WebContents> page) {
+            if (!host || !page || !IsFreshNewTabPage(page.get())) {
+              return;
+            }
+            TabStripModel* const model = host->browser_->GetTabStripModel();
+            if (!model || model->closing_all() ||
+                host->browser_->IsDeleteScheduled()) {
+              return;
+            }
+            int index = model->GetIndexOfWebContents(page.get());
+            if (index == TabStripModel::kNoTab) {
+              return;
+            }
+            const bool shown = model->active_index() == index;
+            host->EnsureEmptyTab(shown);
+            index = model->GetIndexOfWebContents(page.get());
+            if (index != TabStripModel::kNoTab && model->count() > 1) {
+              model->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
+            }
+            if (shown) {
+              host->OpenCommandBar(/*new_tab=*/true);
+            }
+            host->ScheduleSync();
+          },
+          weak_factory_.GetWeakPtr(), contents->GetWeakPtr()));
+}
+
 int SteadSidebarHost::NearestInSpace(int index, int skip) const {
   TabStripModel* const model = browser_->GetTabStripModel();
   if (!model) {
@@ -2841,7 +2893,7 @@ void SteadSidebarHost::HandleAction(std::string action,
     }
     case ActionType::kNew:
       if (editable) {
-        chrome::NewTab(browser_, NewTabTypes::kNewTabCommand);
+        OpenCommandBar(/*new_tab=*/true);
       }
       return;
     case ActionType::kOmnibox:
@@ -3147,9 +3199,8 @@ void SteadSidebarHost::Present(Profile* profile,
   }
   space_ = space;
   if (new_tab) {
-    AddPage(profile, chrome::GetNewTabURL(browser_), /*foreground=*/true,
-            /*blank=*/false);
-    EnsureEmptyTab(/*show=*/false);
+    EnsureEmptyTab(/*show=*/true);
+    OpenCommandBar(/*new_tab=*/true);
   } else {
     int next = ResolveTab(selected, /*allow_active=*/false);
     if (!model->ContainsIndex(next) ||
