@@ -1,0 +1,39 @@
+--- a/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
++++ b/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
+@@ -74,6 +74,10 @@
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_sidebar_host.h"
++#endif
+ #include "ui/base/base_window.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/l10n/time_format.h"
+@@ -520,7 +524,12 @@
+     // entries during loading and thus has no title/URL. Skip any such
+     // pending tabs. These tabs will be added to the list later on once
+     // loading has finished.
++    // In a Stead window, only the tabs its sidebar lists: not other spaces'
++    // tabs or its hidden blank one.
+     if (tab_interface &&
++#if BUILDFLAG(IS_MAC)
++        stead::SteadSidebarHost::ListsTab(tab_interface) &&
++#endif
+         tab_interface->GetContents()->GetController().GetLastCommittedEntry()) {
+       tab_search::mojom::TabPtr tab = GetTab(tab_interface);
+       tab_dedup_keys.insert(DedupKey(tab->url, tab->group_id));
+@@ -982,6 +991,12 @@
+   if (!tab) {
+     return;
+   }
++#if BUILDFLAG(IS_MAC)
++  // Nor, in a Stead window, a change to a tab its sidebar doesn't list.
++  if (!stead::SteadSidebarHost::ListsTab(tab)) {
++    return;
++  }
++#endif
+ 
+   TRACE_EVENT0("browser", "TabSearchPageHandler:OnTabDataChanged");
+   if (log_metrics_) {

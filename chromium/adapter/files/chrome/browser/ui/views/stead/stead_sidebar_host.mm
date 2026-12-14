@@ -52,6 +52,7 @@
 #include "chrome/grit/branded_strings.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -1709,7 +1710,9 @@ void SteadSidebarHost::OpenCommandBar(bool new_tab, const std::u16string& text) 
   if (SearchTerms(url, &engine, &terms)) {
     field = terms;
   } else if (url.is_valid() && !url.IsAboutBlank() &&
-             !(url.SchemeIs("chrome") && url.host() == "newtab")) {
+             !(url.SchemeIs("chrome") && url.host() == "newtab") &&
+             // A new split's pane, until a tab or an address fills it.
+             url.spec() != chrome::kChromeUISplitViewNewTabPageURL) {
     field = text.empty() ? SteadDisplayURL(base::UTF8ToUTF16(url.spec())) : text;
   }
   if (!omnibox_) {
@@ -2764,6 +2767,19 @@ void SteadSidebarHost::ReplaceNewTabPage(content::WebContents* contents,
           weak_factory_.GetWeakPtr(), contents->GetWeakPtr(),
           shown_before ? shown_before->GetWeakPtr()
                        : base::WeakPtr<content::WebContents>()));
+}
+
+// static
+bool SteadSidebarHost::ListsTab(tabs::TabInterface* tab) {
+  BrowserWindowInterface* const browser =
+      tab ? tab->GetBrowserWindowInterface() : nullptr;
+  SteadSidebarHost* const host = browser ? For(browser) : nullptr;
+  if (!host) {
+    return true;
+  }
+  const int index = browser->GetTabStripModel()->GetIndexOfTab(tab);
+  const std::vector<int> shown = host->ShownTabs();
+  return std::ranges::find(shown, index) != shown.end();
 }
 
 std::vector<int> SteadSidebarHost::ShownTabs() const {

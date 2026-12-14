@@ -355,6 +355,12 @@ impl Site {
                 }
                 match (url.scheme(), url.host_str()) {
                     ("chrome", Some("newtab" | "new-tab-page")) => String::new(),
+                    // A new split's pane, until a tab or an address fills it.
+                    ("chrome", Some("tab-search.top-chrome"))
+                        if url.path() == "/split_new_tab_page.html" =>
+                    {
+                        String::new()
+                    }
                     ("http" | "https", Some(_)) => {
                         let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
                         host.strip_prefix("www.").unwrap_or(host).to_owned()
