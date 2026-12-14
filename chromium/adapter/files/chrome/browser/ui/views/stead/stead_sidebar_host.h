@@ -315,6 +315,9 @@ class SteadSidebarHost : public TabStripModelObserver,
   // sidebar spans the page for them (until the shell has closed them).
   std::unique_ptr<SteadOmnibox> omnibox_;
   bool panel_open_ = false;
+  // A tab dragged out over the page: the surface goes out over it too, to
+  // show where the tab would open in a split.
+  bool split_preview_ = false;
   // The command bar opens a new tab; how far the surface reaches left of the
   // window, with the sidebar away.
   bool new_tab_bar_ = false;

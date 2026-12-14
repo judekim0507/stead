@@ -105,6 +105,9 @@ const LIFTED: f32 = 0.165;
 const LIFTED_SELECTED: f32 = 0.205;
 /// How far a dragged row gives sideways at most, however far it's pulled.
 const ROW_GIVE: f32 = 8.;
+/// How far past the sidebar a dragged tab goes before dropping it opens
+/// it beside the page, in a split.
+const SPLIT_EDGE: f32 = 40.;
 // Swiping between spaces.
 /// Fingers travel this far before a gesture picks an axis: across switches
 /// spaces, along scrolls the tabs.
@@ -670,6 +673,12 @@ pub struct Browser {
     panel_h: Spring,
     /// Where Chromium was last told the bar is ("" for nowhere).
     panel_sent: String,
+    /// Chromium has the sidebar's surface out over the page, for a tab
+    /// dragged there to show where it would open in a split.
+    split_preview: bool,
+    /// Where that tab would open: Some(true) the page's left half, else its
+    /// right. None while it is over the sidebar.
+    split_drop: Option<bool>,
     /// The bar's text (drawn by the shell only while it fades out), whether
     /// it opens a new tab, and how far the surface reaches left of the window.
     bar_text: SharedString,
@@ -1017,6 +1026,7 @@ impl Browser {
                     if pair == Some(None) {
                         self.drag = None;
                         self.just_dragged = true;
+                        self.end_split_preview(drag.id);
                     } else {
                         drag.pair = pair.flatten();
                         drag.origin.index =
@@ -1027,6 +1037,7 @@ impl Browser {
                 _ => {
                     self.drag = None;
                     self.just_dragged = true;
+                    self.end_split_preview(drag.id);
                 }
             }
         }
@@ -1275,6 +1286,8 @@ impl Browser {
             panel_t: Spring::new(0., BAR_OPEN_OMEGA).with_rest(0.002),
             panel_h: Spring::new(0., 32.).with_rest(0.1),
             panel_sent: String::new(),
+            split_preview: false,
+            split_drop: None,
             bar_text: SharedString::default(),
             bar_new_tab: false,
             bar_inset: 0.,
@@ -2273,6 +2286,17 @@ impl Browser {
             return;
         }
         self.just_dragged = true;
+        // Let go over the page: the tab opens beside it, and its row goes
+        // home.
+        let split = self.split_drop.take().filter(|_| !cancel);
+        if split.is_none() {
+            self.end_split_preview(drag.id);
+        }
+        self.split_preview = false;
+        let cancel = cancel || split.is_some();
+        if let Some(left) = split {
+            self.command("split", drag.id, if left { "drop-left" } else { "drop" });
+        }
         let grid = self.grid();
         // Where the pointer is now: moves since the last frame count too.
         drag.target = if cancel {
@@ -2350,6 +2374,65 @@ impl Browser {
     /// The pinned tiles' geometry as drawn now.
     fn grid(&self) -> Grid {
         Grid::new(self.sidebar_width, self.grid_columns.value)
+    }
+
+    /// A tab dragged out over the page can open beside the one shown: not a
+    /// pinned tile, a split's, or the one shown, nor beside a pinned tile
+    /// or a split, which already fill the page.
+    fn can_split(&self, drag: &Drag) -> bool {
+        if !self.hosted() || !self.sidebar_open || drag.origin.zone != Zone::Tabs || drag.pair.is_some()
+        {
+            return false;
+        }
+        let Some(shown) = self.selection.filter(|&id| id != drag.id) else {
+            return false;
+        };
+        let unsplit = |id: Id| self.tabs.iter().any(|item| item.id == id && item.site.split == 0);
+        unsplit(drag.id) && unsplit(shown)
+    }
+
+    fn end_split_preview(&mut self, id: Id) {
+        self.split_drop = None;
+        if std::mem::take(&mut self.split_preview) {
+            self.command("split", id, "0");
+        }
+    }
+
+    /// Over the page, the half a tab let go there would take.
+    fn split_target(&self, window: &Window) -> Option<AnyElement> {
+        let left = self.split_drop?;
+        let size = window.viewport_size();
+        let (width, height) = (f32::from(size.width), f32::from(size.height));
+        let page = self.sidebar_width;
+        let half = (width - page) / 2.;
+        let x = if left { page } else { page + half };
+        Some(
+            div()
+                .absolute()
+                .left(px(x + 10.))
+                .top(px(10.))
+                .w(px(half - 20.))
+                .h(px(height - 20.))
+                .rounded(px(12.))
+                .bg(hsla(0., 0., 0.55, 0.16))
+                .border_2()
+                .border_color(white(0.55))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded(px(10.))
+                        .bg(hsla(0., 0., 0.1, 0.85))
+                        .text_color(white(0.92))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Open in Split View"),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Gives every item its slot: the dragged item's gap opens at its
@@ -2493,7 +2576,22 @@ impl Render for Browser {
         // The drag: where it would land, its shape, and the list scrolling
         // under it near an edge.
         if let Some(mut drag) = self.drag.filter(|drag| drag.active) {
-            let target = self.target_for(&drag, grid);
+            let splitting = self.can_split(&drag)
+                && drag.pointer.0 > self.sidebar_width + SPLIT_EDGE;
+            if splitting != self.split_preview {
+                self.split_preview = splitting;
+                self.command("split", drag.id, if splitting { "1" } else { "0" });
+            }
+            // Over the page (once Chromium has put the surface there), the
+            // half nearer the pointer; the list stays as it is.
+            let width = f32::from(window.viewport_size().width);
+            self.split_drop = (splitting && width > self.sidebar_width + 200.)
+                .then(|| drag.pointer.0 < (self.sidebar_width + width) / 2.);
+            let target = if splitting {
+                drag.origin
+            } else {
+                self.target_for(&drag, grid)
+            };
             // A tick each time the gap moves to a new slot.
             if target != drag.target {
                 cx.play_haptic_feedback(gpui::HapticFeedbackStyle::Alignment);
@@ -2853,6 +2951,7 @@ impl Render for Browser {
                 )
             })
             // Above everything: the lifted item, free of the sidebar's clip.
+            .children(self.split_target(window))
             .children(floating)
             // ...and the address field's suggestions, over the page.
             .children(panel)

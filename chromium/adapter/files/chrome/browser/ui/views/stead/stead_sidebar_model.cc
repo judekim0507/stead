@@ -217,6 +217,7 @@ std::optional<ActionType> ParseActionType(std::string_view action) {
       {"space-menu", ActionType::kSpaceMenu},
       {"mute", ActionType::kMute},
       {"tab-menu", ActionType::kTabMenu},
+      {"split", ActionType::kSplit},
   };
   for (const auto& entry : kActions) {
     if (entry.name == action) {

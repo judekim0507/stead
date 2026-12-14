@@ -1643,7 +1643,7 @@ void SteadSidebarHost::Place() {
   // The sidebar's leading edge: 0 in place, its width off the window.
   const int sidebar_x = static_cast<int>(std::lround(-width_ * (1 - shown)));
   // The command bar floats over the whole window, the sidebar in or away.
-  const bool bar = panel_open_ && !client_.IsEmpty();
+  const bool bar = (panel_open_ || split_preview_) && !client_.IsEmpty();
   const bool out = (visible_ && shown > 0.001) || bar;
   const int sidebar_width = std::min(width_, client_.width());
   bar_inset_ = -sidebar_x;
@@ -3916,6 +3916,35 @@ void SteadSidebarHost::HandleAction(std::string action,
       // contiguous; it constrains the destination accordingly.
       model->MoveWebContentsAt(index, std::min(*to, model->count() - 1),
                                /*select_after_move=*/false);
+      return;
+    }
+    case ActionType::kSplit: {
+      // "1" and "0": a tab is held over the page, or no longer. "drop" and
+      // "drop-left": let go there, it opens beside the page shown, on its
+      // right or left.
+      if (value == "1" || value == "0") {
+        split_preview_ = value == "1";
+        Place();
+        return;
+      }
+      split_preview_ = false;
+      Place();
+      const int index = ResolveTab(tab_id, /*allow_active=*/false);
+      const int active = model->active_index();
+      if (!editable || (value != "drop" && value != "drop-left") ||
+          !model->ContainsIndex(index) || !model->ContainsIndex(active) ||
+          index == active || model->IsTabPinned(index) ||
+          model->IsTabPinned(active) || model->GetTabAtIndex(index)->IsSplit() ||
+          model->GetTabAtIndex(active)->IsSplit()) {
+        return;
+      }
+      tabs::TabInterface* const shown = model->GetActiveTab();
+      model->ExecuteContextMenuCommand(index, TabStripModel::CommandAddToSplit);
+      // Chrome puts the new pane on the right.
+      if (const std::optional<split_tabs::SplitTabId> split = shown->GetSplit();
+          split && value == "drop-left") {
+        model->ReverseTabsInSplit(*split);
+      }
       return;
     }
     case ActionType::kMute: {

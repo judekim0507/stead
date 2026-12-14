@@ -145,6 +145,7 @@ enum class ActionType {
   kSpaceNew,
   kSpaceMove,
   kSpaceMenu,
+  kSplit,
 };
 
 std::optional<ActionType> ParseActionType(std::string_view action);
