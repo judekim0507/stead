@@ -23,7 +23,7 @@
 //
 // Snapshot JSON:
 //   {"tabs":[{"id":u64,"title":string,"url":string,"pinned":bool,
-//             "loading":bool}],
+//             "loading":bool,"audible":bool,"muted":bool}],
 //    "active":u64,"can_go_back":bool,"can_go_forward":bool}
 // "selected" lists selected tab ids in strip order when more than one is
 // selected. Otherwise the active tab alone is selected.

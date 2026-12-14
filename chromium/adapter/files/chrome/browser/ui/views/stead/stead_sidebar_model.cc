@@ -69,6 +69,14 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
     AppendBool("pinned", tab.pinned, &out);
     out.push_back(',');
     AppendBool("loading", tab.loading, &out);
+    if (tab.audible) {
+      out.push_back(',');
+      AppendBool("audible", true, &out);
+    }
+    if (tab.muted) {
+      out.push_back(',');
+      AppendBool("muted", true, &out);
+    }
     if (!tab.space.empty()) {
       out.push_back(',');
       AppendString("space", tab.space, &out);
@@ -203,6 +211,7 @@ std::optional<ActionType> ParseActionType(std::string_view action) {
       {"space-new", ActionType::kSpaceNew},
       {"space-move", ActionType::kSpaceMove},
       {"space-menu", ActionType::kSpaceMenu},
+      {"mute", ActionType::kMute},
   };
   for (const auto& entry : kActions) {
     if (entry.name == action) {

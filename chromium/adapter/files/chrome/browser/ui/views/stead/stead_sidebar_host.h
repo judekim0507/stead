@@ -19,6 +19,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/stead/stead_sidebar_model.h"
 #include "chrome/browser/ui/views/stead/stead_space_tag.h"
@@ -284,6 +285,10 @@ class SteadSidebarHost : public TabStripModelObserver,
   // and a click on it closes the menu rather than opening it again.
   base::ScopedObservation<views::Widget, views::WidgetObserver>
       extensions_menu_observation_{this};
+
+  // Syncs again once a tab that went quiet stops counting as playing, so
+  // its speaker goes away as Chrome's tab strip's would.
+  base::OneShotTimer audio_timer_;
 
   base::WeakPtrFactory<SteadSidebarHost> weak_factory_{this};
 };

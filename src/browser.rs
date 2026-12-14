@@ -78,6 +78,8 @@ const TILE_RADIUS: f32 = 12.;
 const TITLE_FADE: f32 = 24.;
 /// What a title gives up while the close button shows over its end.
 const CLOSE_ROOM: f32 = 22.;
+/// Room the title leaves for a tab's speaker.
+const AUDIO_ROOM: f32 = 24.;
 const BAR_HEIGHT: f32 = 44.;
 /// How far above the bottom bar tabs start to dissolve, and the top edge's band.
 const BOTTOM_FADE: f32 = 60.;
@@ -334,6 +336,9 @@ struct Site {
     host: SharedString,
     color: u32,
     loading: bool,
+    /// Playing sound now or a moment ago, and muted: a speaker shows.
+    audible: bool,
+    muted: bool,
     icon: Option<Favicon>,
 }
 
@@ -379,6 +384,8 @@ impl Site {
             color: 0x6b7280,
             icon: tab.favicon.map(Favicon::Live),
             loading: tab.loading,
+            audible: tab.audible,
+            muted: tab.muted,
         }
     }
 
@@ -391,6 +398,8 @@ impl Site {
             host: host.to_owned().into(),
             color,
             loading: false,
+            audible: false,
+            muted: false,
             icon: (!host.is_empty() && icon.exists()).then_some(Favicon::Demo(icon)),
         }
     }
@@ -3499,6 +3508,14 @@ impl Browser {
                                     .shadow(lifted(lift))
                             })
                             .child(favicon(site, 18.))
+                            .when(site.audible || site.muted, |s| {
+                                s.child(
+                                    self.speaker(id, site.muted, 20., 12., cx)
+                                        .absolute()
+                                        .top(px(2.))
+                                        .right(px(2.)),
+                                )
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
@@ -3612,6 +3629,38 @@ impl Browser {
             .into_any_element()
     }
 
+    /// A tab's speaker: shown while it plays sound or is muted; a click
+    /// mutes or unmutes it.
+    fn speaker(
+        &self,
+        id: Id,
+        muted: bool,
+        size: f32,
+        glyph: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(("speaker", id as usize))
+            .group("speaker")
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(size * 0.3))
+            .hover_style(|s| s.bg(white(0.1)))
+            .child(
+                icon(if muted { "speaker-off" } else { "speaker" }, glyph)
+                    .text_color(white(if muted { 0.4 } else { 0.62 }))
+                    .group_hover_style("speaker", |s| s.text_color(white(0.95))),
+            )
+            // Not a press on the tab: no drag from here.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.command("mute", id, if muted { "0" } else { "1" });
+            }))
+    }
+
     fn tab_row(
         &self,
         item: &Item,
@@ -3629,6 +3678,18 @@ impl Browser {
             ((bottom.min(y + ROW_HEIGHT) - top.max(y)) / ROW_HEIGHT).clamp(0., 1.)
         });
         let lift = item.lift.value;
+        let audio = site.audible || site.muted;
+        // The title makes way for the close button on hover. A speaker sits
+        // beside the close button's place, hover or not: were it to step
+        // aside as the close button came, a click meant for it would close
+        // the tab.
+        let room = if audio {
+            CLOSE_ROOM + AUDIO_ROOM
+        } else if hovered {
+            CLOSE_ROOM
+        } else {
+            0.
+        };
 
         div()
             .id(("tab", id as usize))
@@ -3667,10 +3728,18 @@ impl Browser {
                     })
                     // Full width; the title only makes way while the close
                     // button shows, on hover.
-                    .when(hovered, |s| s.mr(px(CLOSE_ROOM)))
+                    .mr(px(room))
                     .text_color(white(if selected { 0.96 } else { 0.74 }))
                     .child(site.title.clone()),
             )
+            .when(audio, |s| {
+                s.child(
+                    self.speaker(id, site.muted, 24., 14., cx)
+                        .absolute()
+                        .right(px(6. + 24.))
+                        .top(px((ROW_HEIGHT - 24.) / 2.)),
+                )
+            })
             .when(hovered, |s| {
                 s.child(
                     div()
@@ -4400,6 +4469,8 @@ mod live_tests {
             title: "Example".into(),
             pinned: false,
             loading: false,
+            audible: false,
+            muted: false,
             space: String::new(),
             favicon: None,
         }

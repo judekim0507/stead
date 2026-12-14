@@ -62,6 +62,7 @@ TEST(SteadSidebarModelTest, SnapshotSpaces) {
   EXPECT_EQ(ParseActionType("space-new"), ActionType::kSpaceNew);
   EXPECT_EQ(ParseActionType("space-move"), ActionType::kSpaceMove);
   EXPECT_EQ(ParseActionType("space-menu"), ActionType::kSpaceMenu);
+  EXPECT_EQ(ParseActionType("mute"), ActionType::kMute);
 }
 
 TEST(SteadSidebarModelTest, SnapshotReplacesInvalidUtf8AndCutsLongUrls) {

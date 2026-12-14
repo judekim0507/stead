@@ -53,7 +53,9 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/recently_audible_helper.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
@@ -2657,6 +2659,8 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
       }
     }
   };
+  // A tab that went quiet still shows its speaker for a moment.
+  bool audio_fading = false;
   for (int index = 0; index < model->count(); ++index) {
     tabs::TabInterface* const tab = model->GetTabAtIndex(index);
     content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
@@ -2705,6 +2709,11 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     entry.url = contents->GetVisibleURL().possibly_invalid_spec();
     entry.pinned = model->IsTabPinned(index);
     entry.loading = contents->IsLoading();
+    entry.muted = contents->IsAudioMuted();
+    if (const auto* audio = RecentlyAudibleHelper::FromWebContents(contents)) {
+      entry.audible = audio->WasRecentlyAudible();
+      audio_fading |= entry.audible && !audio->IsCurrentlyAudible();
+    }
     const auto* context = contents->GetBrowserContext();
     if (entry.pinned && context != CurrentProfile()) {
       continue;
@@ -2718,6 +2727,13 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
       entry.space = SpaceOf(contents);
     }
     snapshot.tabs.push_back(std::move(entry));
+  }
+  if (audio_fading && !audio_timer_.IsRunning()) {
+    audio_timer_.Start(FROM_HERE,
+                       RecentlyAudibleHelper::kRecentlyAudibleTimeout +
+                           base::Milliseconds(100),
+                       base::BindOnce(&SteadSidebarHost::ScheduleSync,
+                                      weak_factory_.GetWeakPtr()));
   }
   for (auto it = objc_->icons.begin(); it != objc_->icons.end();) {
     if (!it->second.seen) {
@@ -3076,6 +3092,17 @@ void SteadSidebarHost::HandleAction(std::string action,
       // contiguous; it constrains the destination accordingly.
       model->MoveWebContentsAt(index, std::min(*to, model->count() - 1),
                                /*select_after_move=*/false);
+      return;
+    }
+    case ActionType::kMute: {
+      // The speaker on a tab's row.
+      const int index = ResolveTab(tab_id, /*allow_active=*/false);
+      const std::optional<bool> muted = ParsePinned(value);
+      if (muted && model->ContainsIndex(index)) {
+        SetTabAudioMuted(model->GetWebContentsAt(index), *muted,
+                         TabMutedReason::kAudioIndicator, std::string());
+        ScheduleSync();
+      }
       return;
     }
     case ActionType::kPin: {

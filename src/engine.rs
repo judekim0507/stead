@@ -125,6 +125,11 @@ pub struct Tab {
     pub url: String,
     pub pinned: bool,
     pub loading: bool,
+    /// Playing sound now or a moment ago, and muted.
+    #[serde(default)]
+    pub audible: bool,
+    #[serde(default)]
+    pub muted: bool,
     /// Its space's id; empty without spaces.
     #[serde(default)]
     pub space: String,

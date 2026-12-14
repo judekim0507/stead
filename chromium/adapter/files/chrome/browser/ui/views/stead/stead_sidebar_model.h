@@ -39,6 +39,9 @@ struct TabSnapshot {
   std::string url;    // Canonical spec.
   bool pinned = false;
   bool loading = false;
+  // Playing sound now or a moment ago, and muted.
+  bool audible = false;
+  bool muted = false;
   std::string space;  // Its space's id; empty without spaces.
 
   bool operator==(const TabSnapshot&) const = default;
@@ -130,6 +133,7 @@ enum class ActionType {
   kRestore,
   kMove,
   kPin,
+  kMute,
   kWidth,
   kSuggestion,
   kSuggestionPoint,
@@ -145,7 +149,7 @@ std::optional<ActionType> ParseActionType(std::string_view action);
 // A non-negative decimal tab index for "move".
 std::optional<int> ParseIndex(std::string_view value);
 
-// "1"/"true" or "0"/"false" for "pin".
+// "1"/"true" or "0"/"false" for "pin" and "mute".
 std::optional<bool> ParsePinned(std::string_view value);
 
 // Points for "width", rounded and clamped to the bounds above. Rejects
