@@ -3703,39 +3703,10 @@ impl Browser {
         selected: Option<(usize, usize)>,
         drag: Option<Drag>,
     ) -> Vec<AnyElement> {
-        let mut panes = Vec::new();
-        let mut index = 0;
-        while index < self.tabs.len() {
-            let split = self.tabs[index].site.split;
-            let mut end = index + 1;
-            while split != 0 && end < self.tabs.len() && self.tabs[end].site.split == split {
-                end += 1;
-            }
-            let run = &self.tabs[index..end];
-            let chosen = selected.is_some_and(|(a, b)| index <= b && a < end);
-            if run.len() > 1 && !chosen && !run.iter().any(|item| drag.is_some_and(|drag| drag.holds(item.id))) {
-                let ys = run.iter().map(|item| row_top(item.y.value));
-                // Drawn a little inside the rows, so two splits in a row
-                // read as two panes.
-                let top = ys.clone().fold(f32::MAX, f32::min) + 1.5;
-                let bottom = ys.fold(f32::MIN, f32::max) + ROW_HEIGHT - 1.5;
-                panes.push(
-                    div()
-                        .absolute()
-                        .left(px(INSET))
-                        .right(px(INSET))
-                        .top(px(top))
-                        .h(px(bottom - top))
-                        .rounded(px(ROW_RADIUS))
-                        .bg(white(0.045))
-                        .border_1()
-                        .border_color(white(0.05))
-                        .into_any_element(),
-                );
-            }
-            index = end;
-        }
-        panes
+        split_backdrops(&self.tabs, |first, end, run| {
+            selected.is_some_and(|(a, b)| first <= b && a < end)
+                || run.iter().any(|item| drag.is_some_and(|drag| drag.holds(item.id)))
+        })
     }
 
     /// Under the selected tabs, from the top of the first to the bottom of
@@ -4018,10 +3989,11 @@ impl Browser {
     fn peer_list(&self, ix: usize, left: f32) -> AnyElement {
         let space = &self.spaces[ix];
         let viewport = self.viewport_bounds.clone();
-        let selected = space
-            .selection
-            .and_then(|id| space.tabs.iter().find(|item| item.id == id))
-            .map(|item| row_top(item.y.value));
+        // The selected tab, or its split view's two: the glass spans what
+        // it will when the space lands.
+        let run = space.selection.and_then(|id| split_run(&space.tabs, id));
+        let selected = run.map(run_span);
+        let chosen: Vec<Id> = run.into_iter().flatten().map(|item| item.id).collect();
         let glass = self.peer_glass.clone();
         let plain = glass.is_none();
         div()
@@ -4030,13 +4002,16 @@ impl Browser {
             .w(px(self.sidebar_width))
             .top(px(-space.scroll))
             .h(px(list_height(space.tabs.len() as f32)))
-            .children(selected.map(|y| {
+            .children(split_backdrops(&space.tabs, |_, _, run| {
+                run.iter().any(|item| chosen.contains(&item.id))
+            }))
+            .children(selected.map(|(y, bottom)| {
                 div()
                     .absolute()
                     .left(px(INSET))
                     .right(px(INSET))
                     .top(px(y))
-                    .h(px(ROW_HEIGHT))
+                    .h(px(bottom - y))
                     .rounded(px(ROW_RADIUS))
                     .when(plain, |s| s.bg(white(0.11)).shadow(raised()))
                     .when_some(glass, |s, glass| {
@@ -4046,7 +4021,7 @@ impl Browser {
                     })
             }))
             .children(space.tabs.iter().map(|item| {
-                let selected = space.selection == Some(item.id);
+                let selected = chosen.contains(&item.id);
                 div()
                     .absolute()
                     .left(px(INSET))
@@ -4279,6 +4254,66 @@ fn lifted(amount: f32) -> Vec<BoxShadow> {
 
 fn raised() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(1.), black(0.25)).blur_radius(px(2.))]
+}
+
+/// The runs of `tabs` that make a split view, each joined on one faint
+/// pane, but those `skip` (given the run's range and items) passes over.
+fn split_backdrops(
+    tabs: &[Item],
+    skip: impl Fn(usize, usize, &[Item]) -> bool,
+) -> Vec<AnyElement> {
+    let mut panes = Vec::new();
+    let mut index = 0;
+    while index < tabs.len() {
+        let split = tabs[index].site.split;
+        let mut end = index + 1;
+        while split != 0 && end < tabs.len() && tabs[end].site.split == split {
+            end += 1;
+        }
+        let run = &tabs[index..end];
+        if run.len() > 1 && !skip(index, end, run) {
+            let (top, bottom) = run_span(run);
+            // Drawn a little inside the rows, so two splits in a row read
+            // as two panes.
+            let (top, bottom) = (top + 1.5, bottom - 1.5);
+            panes.push(
+                div()
+                    .absolute()
+                    .left(px(INSET))
+                    .right(px(INSET))
+                    .top(px(top))
+                    .h(px(bottom - top))
+                    .rounded(px(ROW_RADIUS))
+                    .bg(white(0.045))
+                    .border_1()
+                    .border_color(white(0.05))
+                    .into_any_element(),
+            );
+        }
+        index = end;
+    }
+    panes
+}
+
+/// From the top of a run of rows' first to the bottom of its last, as
+/// their springs have them now.
+fn run_span(run: &[Item]) -> (f32, f32) {
+    let ys = run.iter().map(|item| row_top(item.y.value));
+    let top = ys.clone().fold(f32::MAX, f32::min);
+    (top, ys.fold(f32::MIN, f32::max) + ROW_HEIGHT)
+}
+
+/// The split view `id`'s tab belongs to in `tabs`, both its rows; else just
+/// its own.
+fn split_run(tabs: &[Item], id: Id) -> Option<&[Item]> {
+    let at = tabs.iter().position(|item| item.id == id)?;
+    let split = tabs[at].site.split;
+    if split == 0 {
+        return Some(&tabs[at..=at]);
+    }
+    let first = tabs[..at].iter().rposition(|item| item.site.split != split).map_or(0, |i| i + 1);
+    let end = tabs[at..].iter().position(|item| item.site.split != split).map_or(tabs.len(), |i| at + i);
+    Some(&tabs[first..end])
 }
 
 fn favicon(site: &Site, size: f32) -> AnyElement {
