@@ -79,6 +79,7 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "ui/base/base_window.h"
 #include "base/no_destructor.h"
 #include "components/prefs/pref_service.h"
@@ -1394,6 +1395,20 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
     const auto spaces = SpacesFor(browser_->GetProfile());
     if (!spaces.empty()) {
       space_ = spaces.front().id;
+      // A new window opens on the space of the window it was opened from,
+      // as in Arc; a restored one then follows its page.
+      BrowserWindowInterface* const from =
+          GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
+      if (SteadSidebarHost* const other = from && from != browser_ &&
+                                                  from->GetProfile() ==
+                                                      browser_->GetProfile()
+                                              ? For(from)
+                                              : nullptr;
+          other && std::ranges::any_of(spaces, [&](const SpaceInfo& space) {
+            return space.id == other->space_;
+          })) {
+        space_ = other->space_;
+      }
     }
     FollowTab(model->GetActiveWebContents(), /*restoring=*/true);
     for (int i = 0; i < model->count(); ++i) {
