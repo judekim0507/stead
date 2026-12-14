@@ -1,0 +1,20 @@
+--- a/chrome/browser/ui/views/autofill/popup/popup_cell_utils.cc
++++ b/chrome/browser/ui/views/autofill/popup/popup_cell_utils.cc
+@@ -653,10 +653,13 @@
+                                           : kCreditCardOldIcon,
+                                       kIconSize);
+     case Suggestion::Icon::kSettings:
+-      return ImageModelFromVectorIcon(::features::IsRoundedIconsEnabled()
+-                                          ? omnibox::kChromeProductIcon
+-                                          : omnibox::kProductOldIcon,
+-                                      kIconSize);
++      // Stead: "Manage Passwords…" and the like open settings: a gear, not
++      // the browser's logo.
++      return ImageModelFromVectorIcon(
++          ::features::IsRoundedIconsEnabled()
++              ? vector_icons::kSettingsIcon
++              : vector_icons::kSettingsChromeRefreshOldIcon,
++          kIconSize);
+     case Suggestion::Icon::kShipment:
+       return ImageModelFromVectorIcon(vector_icons::kLocalShippingIcon,
+                                       kChromeRefreshIconSize);
