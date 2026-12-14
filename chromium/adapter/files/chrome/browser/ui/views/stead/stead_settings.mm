@@ -467,7 +467,7 @@ class SettingsController : public ProfileObserver {
       }
     }
     if (!other) {
-      settings::Fail(reply, "Stead needs one space with its own data. Make another first.");
+      settings::Fail(reply, "Stead needs one profile. Make another before deleting this one.");
       return;
     }
     View(*other, base::BindOnce(

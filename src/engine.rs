@@ -50,9 +50,6 @@ pub struct Snapshot {
 pub struct SpaceInfo {
     pub id: String,
     pub name: String,
-    /// An emoji; empty for a dot.
-    #[serde(default)]
-    pub icon: String,
 }
 
 #[derive(Deserialize)]

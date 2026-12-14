@@ -160,6 +160,16 @@ class SteadSidebarHost : public TabStripModelObserver {
   void PlaceInSpace(content::WebContents* contents,
                     const std::string& space = std::string());
 
+  // Spaces, from the shell's + and a dot's right click, at `x, y` in the
+  // shell's points: a popover naming a new space (and with more than one
+  // profile, picking its), and a menu to rename, move or delete one.
+  void NewSpace(double x, double y);
+  void CreateSpace(const std::string& name, const std::string& profile_path);
+  void SpaceMenu(const std::string& id, double x, double y);
+  void RenameSpace(const std::string& id, double x, double y);
+  void MoveSpaceBy(const std::string& id, int delta);
+  void DeleteSpace(const std::string& id);
+
   const raw_ptr<BrowserWindowInterface> browser_;
   raw_ptr<views::View> browser_view_;
   raw_ptr<views::NativeViewHost> native_host_ = nullptr;

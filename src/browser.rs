@@ -521,9 +521,8 @@ enum Row {
 struct Space {
     /// Chromium's id for it; empty in the prototype.
     id: String,
+    /// Shown over its dot.
     name: SharedString,
-    /// An emoji drawn for its dot; empty for the dot.
-    icon: SharedString,
     tabs: Vec<Item>,
     selection: Option<Id>,
     scroll: f32,
@@ -534,7 +533,6 @@ impl Space {
         Self {
             id: String::new(),
             name: SharedString::default(),
-            icon: SharedString::default(),
             selection: tabs.first().map(|item| item.id),
             tabs,
             scroll: 0.,
@@ -636,8 +634,6 @@ pub struct Browser {
     space: usize,
     /// The space Chromium last said it shows: followed when it changes.
     reported_space: String,
-    /// Spaces made here that Chromium has yet to list.
-    pending_spaces: Vec<String>,
     /// The spaces side by side, one sidebar wide each, and where the view
     /// is along them (in spaces). Fingers drag it; a release or a click
     /// springs it to a space; whichever space is mostly in view is current.
@@ -725,7 +721,6 @@ impl Browser {
         self.spaces.truncate(1);
         self.space = 0;
         self.reported_space.clear();
-        self.pending_spaces.clear();
         self.selection = None;
         self.session = Some(session);
         self.layout_slots();
@@ -737,8 +732,6 @@ impl Browser {
     /// keeps its tabs, scroll and selection by id. The shown one stays shown
     /// wherever it moves to, unless Chromium turns to another or it is gone.
     fn reconcile_spaces(&mut self, listed: &[crate::engine::SpaceInfo], shown: &str) -> bool {
-        self.pending_spaces
-            .retain(|id| !listed.iter().any(|space| &space.id == id));
         let current = self.spaces[self.space].id.clone();
         let before: Vec<String> = self.spaces.iter().map(|space| space.id.clone()).collect();
         let old_index = self.space;
@@ -750,26 +743,20 @@ impl Browser {
                 .and_then(Option::take)
                 .unwrap_or_else(|| Space::with_id(id.to_owned()))
         };
-        let mut spaces: Vec<Space> = listed
+        let spaces: Vec<Space> = listed
             .iter()
             .map(|info| {
                 let mut space = take(&info.id);
                 space.name = info.name.clone().into();
-                space.icon = info.icon.clone().into();
                 space
             })
             .collect();
-        // Made here a moment ago, before Chromium heard of it.
-        for id in &self.pending_spaces {
-            spaces.push(take(id));
-        }
         self.spaces = spaces;
         let changed = self.spaces.iter().map(|space| &space.id).ne(before.iter());
 
         trace!(
-            "spaces {:?} shown {shown} pending {:?}",
-            listed.iter().map(|space| &space.name).collect::<Vec<_>>(),
-            self.pending_spaces
+            "spaces {:?} shown {shown}",
+            listed.iter().map(|space| &space.name).collect::<Vec<_>>()
         );
         let followed = shown != self.reported_space;
         self.reported_space = shown.to_owned();
@@ -1215,7 +1202,6 @@ impl Browser {
             spaces: vec![Space::new(Vec::new())],
             space: 0,
             reported_space: String::new(),
-            pending_spaces: Vec::new(),
             strip: Spring::new(0., SWIPE_OMEGA).with_rest(0.0004),
             swipe: None,
             turn_from: None,
@@ -1635,21 +1621,18 @@ impl Browser {
         }
     }
 
-    fn new_space(&mut self, cx: &mut Context<Self>) {
-        trace!("new space (of {}, drag {})", self.spaces.len(), self.drag.is_some());
+    /// `at`: where it was asked for, for Chromium's popover there, which
+    /// names the space and picks its profile.
+    fn new_space(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.spaces.len() >= 8 || self.drag.is_some() {
             return;
         }
         if self.hosted() {
-            // Chromium names it; until it lists it, it waits as pending.
-            let id = new_space_id();
-            self.command("space-new", 0, &id);
-            self.pending_spaces.push(id.clone());
-            self.spaces.push(Space::with_id(id));
-        } else {
-            let tabs = vec![self.new_item(Site::new("New Tab", "", 0x6b7280))];
-            self.spaces.push(Space::new(tabs));
+            self.command("space-new", 0, &format!("{},{}", f32::from(at.x), f32::from(at.y)));
+            return;
         }
+        let tabs = vec![self.new_item(Site::new("New Tab", "", 0x6b7280))];
+        self.spaces.push(Space::new(tabs));
         self.switch_space(self.spaces.len() - 1, cx);
     }
 
@@ -3778,12 +3761,23 @@ impl Browser {
                 // light slides along under the fingers.
                 let lit = (1. - (self.strip.value - ix as f32).abs()).clamp(0., 1.);
                 let name = self.spaces[ix].name.clone();
-                let glyph = self.spaces[ix].icon.clone();
+                let id = self.spaces[ix].id.clone();
                 div()
                     .id(("space", ix))
                     .when(!name.is_empty(), |dot| {
                         dot.tooltip(move |_, cx| cx.new(|_| Tip(name.clone())).into())
                     })
+                    // Chromium's menu for it: rename, move, delete.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if this.hosted() && !id.is_empty() {
+                                let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+                                this.command("space-menu", 0, &format!("{id},{x},{y}"));
+                            }
+                        }),
+                    )
                     .group("space-dot")
                     .size(px(18.))
                     .flex()
@@ -3795,23 +3789,18 @@ impl Browser {
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.switch_space(ix, cx)),
                     )
-                    .child(if glyph.is_empty() {
+                    .child(
                         div()
                             .size(px(6.))
                             .rounded_full()
-                            .bg(white(lerp(0.25, 0.8, lit)))
-                    } else {
-                        // An emoji, dimmed like an unlit dot.
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(14.))
-                            .opacity(lerp(0.45, 1., lit))
-                            .child(glyph)
-                    })
+                            .bg(white(lerp(0.25, 0.8, lit))),
+                    )
             })))
             .child(
                 glyph_button("new-space", "+")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.new_space(cx))),
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        this.new_space(event.position(), cx)
+                    })),
             )
     }
 }
@@ -4047,16 +4036,6 @@ impl Render for Tip {
             .text_color(white(0.9))
             .child(self.0.clone())
     }
-}
-
-/// A fresh id for a space made here: hex, as Chromium takes them.
-fn new_space_id() -> String {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos() as u64);
-    format!("{nanos:016x}-{:04x}", COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
 fn glyph_button(id: &'static str, glyph: impl IntoElement) -> gpui::Stateful<gpui::Div> {

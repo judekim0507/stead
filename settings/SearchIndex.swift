@@ -125,10 +125,11 @@ extension SettingEntry {
         e(.general, "Check spelling while typing", section: "Languages", ["spellcheck", "spell check", "spelling", "autocorrect", "dictionary"]),
         e(.general, "Ask before quitting with ⌘Q", section: "Quitting", ["quit", "warn before quitting", "cmd q", "command q", "confirm quit"]),
 
-        // A space
-        e(.profile, "Spaces", "Each keeps its own tabs, and shares data with other spaces or keeps its own.", ["new space", "add space", "rename space", "space icon", "emoji", "delete space", "share data", "profiles", "add profile", "switch profile", "delete profile", "people", "accounts", "users"]),
+        // A profile
+        e(.profile, "Spaces", "Each keeps its own tabs and shares the profile’s history, passwords and sign-ins.", ["new space", "add space", "rename space", "delete space", "move space"]),
+        e(.profile, "Profiles", "Each has its own history, passwords and extensions.", ["add profile", "switch profile", "delete profile", "people", "accounts", "users"]),
+        e(.profile, "Open a window", "Browse as this profile in a new window.", ["new window", "switch profile"]),
         e(.profile, "Import browsing data", "Bookmarks, history and passwords from Chrome, Arc, Safari and other browsers.", ["import", "migrate", "transfer", "switch from chrome", "other browsers", "bring over bookmarks"]),
-        e(.profile, "Open in a new window", ["new window", "open space"]),
 
         // Appearance
         e(.appearance, "Look", "For new tabs, and sites that have both a light and a dark design.", section: "Pages", ["dark mode", "light mode", "theme", "color scheme", "appearance", "night"]),

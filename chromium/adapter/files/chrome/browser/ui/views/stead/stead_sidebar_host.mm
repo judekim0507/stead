@@ -21,6 +21,7 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <tuple>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -31,6 +32,7 @@
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/task/sequenced_task_runner.h"
@@ -55,6 +57,9 @@
 #include "chrome/browser/ui/views/stead/stead_scheme.h"
 #include "chrome/browser/ui/views/stead/stead_space_tag.h"
 #include "chrome/browser/ui/views/stead/stead_spaces.h"
+#include "chrome/browser/ui/views/stead/stead_settings.h"
+#include "chrome/browser/profiles/profile_window.h"
+#include "base/no_destructor.h"
 #include "components/prefs/pref_service.h"
 #include "chrome/browser/ui/views/stead/stead_universal.h"
 #include "chrome/browser/ui/views/stead/stead_web_store.h"
@@ -618,6 +623,158 @@
 }
 @end
 
+// A menu item that runs a block.
+@interface SteadBlockItem : NSMenuItem
+@property(nonatomic, copy) void (^run)(void);
+@end
+
+@implementation SteadBlockItem
+@synthesize run = _run;
+- (instancetype)initWithTitle:(NSString*)title run:(void (^)(void))run {
+  if ((self = [super initWithTitle:title
+                            action:@selector(fire:)
+                     keyEquivalent:@""])) {
+    self.target = self;
+    _run = [run copy];
+  }
+  return self;
+}
+- (void)fire:(id)sender {
+  if (self.run) {
+    self.run();
+  }
+}
+@end
+
+// A space's name and, for a new one, its profile: a popover from the
+// sidebar's + or a dot's Rename.
+@interface SteadSpaceForm : NSViewController
+@property(nonatomic, copy) void (^done)(NSString* name, NSInteger profile);
+@property(nonatomic, strong) NSTextField* name;
+@property(nonatomic, strong) NSPopUpButton* profile;
+@property(nonatomic, weak) NSPopover* popover;
+- (instancetype)initWithTitle:(NSString*)title
+                         name:(NSString*)name
+                  placeholder:(NSString*)placeholder
+                     profiles:(NSArray<NSString*>*)profiles
+                     selected:(NSInteger)selected
+                      confirm:(NSString*)confirm;
+@end
+
+@implementation SteadSpaceForm {
+  NSString* _title;
+  NSString* _initial;
+  NSString* _placeholder;
+  NSArray<NSString*>* _profiles;
+  NSInteger _selected;
+  NSString* _confirm;
+}
+@synthesize done = _done;
+@synthesize name = _name;
+@synthesize profile = _profile;
+@synthesize popover = _popover;
+
+- (instancetype)initWithTitle:(NSString*)title
+                         name:(NSString*)name
+                  placeholder:(NSString*)placeholder
+                     profiles:(NSArray<NSString*>*)profiles
+                     selected:(NSInteger)selected
+                      confirm:(NSString*)confirm {
+  if ((self = [super initWithNibName:nil bundle:nil])) {
+    _title = [title copy];
+    _initial = [name copy];
+    _placeholder = [placeholder copy];
+    _profiles = [profiles copy];
+    _selected = selected;
+    _confirm = [confirm copy];
+  }
+  return self;
+}
+
+- (void)loadView {
+  NSTextField* heading = [NSTextField labelWithString:_title];
+  heading.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+
+  _name = [NSTextField textFieldWithString:_initial];
+  _name.placeholderString = _placeholder;
+  _name.bezelStyle = NSTextFieldRoundedBezel;
+  [_name.widthAnchor constraintEqualToConstant:240].active = YES;
+
+  NSMutableArray<NSView*>* rows = [NSMutableArray arrayWithObjects:heading, _name, nil];
+  // With more than one profile, which one's history, passwords and sign-ins
+  // the space uses.
+  if (_profiles.count > 1) {
+    _profile = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [_profile addItemsWithTitles:_profiles];
+    [_profile selectItemAtIndex:_selected];
+    NSTextField* label = [NSTextField labelWithString:@"Profile"];
+    NSStackView* line = [NSStackView stackViewWithViews:@[ label, _profile ]];
+    line.spacing = 8;
+    NSTextField* note = [NSTextField
+        wrappingLabelWithString:
+            @"Spaces in the same profile share history, passwords, "
+            @"extensions and sign-ins."];
+    note.font = [NSFont systemFontOfSize:11];
+    note.textColor = NSColor.secondaryLabelColor;
+    [note.widthAnchor constraintEqualToConstant:240].active = YES;
+    [rows addObject:line];
+    [rows addObject:note];
+  }
+
+  NSButton* cancel = [NSButton buttonWithTitle:@"Cancel"
+                                        target:self
+                                        action:@selector(cancel:)];
+  cancel.keyEquivalent = @"\e";
+  NSButton* confirm = [NSButton buttonWithTitle:_confirm
+                                         target:self
+                                         action:@selector(confirm:)];
+  confirm.keyEquivalent = @"\r";
+  NSStackView* buttons =
+      [NSStackView stackViewWithViews:@[ [[NSView alloc] init], cancel, confirm ]];
+  buttons.spacing = 8;
+  [buttons.widthAnchor constraintEqualToConstant:240].active = YES;
+  [rows addObject:buttons];
+
+  NSStackView* stack = [NSStackView stackViewWithViews:rows];
+  stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+  stack.alignment = NSLayoutAttributeLeading;
+  stack.spacing = 10;
+  [stack setCustomSpacing:6 afterView:heading];
+  stack.translatesAutoresizingMaskIntoConstraints = NO;
+  // A popover sizes to its view's constraints; a stack's own edge insets
+  // don't count there, so the margin is the container's.
+  NSView* root = [[NSView alloc] init];
+  [root addSubview:stack];
+  [NSLayoutConstraint activateConstraints:@[
+    [stack.topAnchor constraintEqualToAnchor:root.topAnchor constant:16],
+    [stack.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-16],
+    [stack.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:16],
+    [stack.trailingAnchor constraintEqualToAnchor:root.trailingAnchor
+                                         constant:-16],
+  ]];
+  self.view = root;
+}
+
+- (void)viewDidAppear {
+  [super viewDidAppear];
+  // Shown from a menu or the sidebar, the popover isn't key yet: typing
+  // would go to the page.
+  [self.view.window makeKeyWindow];
+  [self.view.window makeFirstResponder:_name];
+}
+
+- (void)confirm:(id)sender {
+  if (self.done) {
+    self.done(_name.stringValue, _profile ? _profile.indexOfSelectedItem : -1);
+  }
+  [self.popover performClose:nil];
+}
+
+- (void)cancel:(id)sender {
+  [self.popover performClose:nil];
+}
+@end
+
 namespace stead {
 
 namespace {
@@ -625,6 +782,17 @@ namespace {
 // The gap left beside the page while the sidebar is away; the page's own
 // inset on its other sides.
 constexpr CGFloat kAwayGap = 8;
+
+// A space made for another profile, which that profile's next window shows.
+std::string& SpaceToOpen() {
+  static base::NoDestructor<std::string> id;
+  return *id;
+}
+
+// `x, y` from the top-left in the shell's points, in `view`'s coordinates.
+NSRect Anchor(NSView* view, double x, double y) {
+  return NSMakeRect(x - 1, NSHeight(view.bounds) - y - 1, 2, 2);
+}
 // The page's corner radius (BrowserView rounds it the same).
 constexpr CGFloat kPageRadius = 8;
 // How near the leading edge the pointer brings the sidebar out, and how far
@@ -708,6 +876,8 @@ void SendIcon(SteadFaviconV1Fn send,
 
 struct ObjCStorage {
   std::unordered_map<uint64_t, Icon> icons;
+  // A space's name, from + or a dot's Rename.
+  NSPopover* __strong popover = nil;
   SteadSidebarContainerView* __strong container = nil;
   // The window's own shortcuts; see OnLibraryLoaded().
   id __strong key_monitor = nil;
@@ -913,6 +1083,13 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
           })) {
         space_ = tag;
       }
+    }
+    // A window opened for a space just made in this profile shows it.
+    if (std::ranges::any_of(spaces, [](const SpaceInfo& space) {
+          return space.id == SpaceToOpen();
+        })) {
+      space_ = SpaceToOpen();
+      SpaceToOpen().clear();
     }
     for (int i = 0; i < model->count(); ++i) {
       content::WebContents* const contents = model->GetWebContentsAt(i);
@@ -1686,6 +1863,272 @@ void SteadSidebarHost::SyncNow() {
   api_->sync(shell_id_, last_json_.c_str());
 }
 
+void SteadSidebarHost::NewSpace(double x, double y) {
+  if (!objc_ || !objc_->container) {
+    return;
+  }
+  ProfileManager* const manager = g_browser_process->profile_manager();
+  if (!manager) {
+    return;
+  }
+  const base::FilePath own =
+      browser_->GetProfile()->GetOriginalProfile()->GetPath();
+  std::vector<std::string> paths;
+  NSMutableArray<NSString*>* names = [NSMutableArray array];
+  NSInteger selected = 0;
+  for (ProfileAttributesEntry* entry :
+       manager->GetProfileAttributesStorage()
+           .GetAllProfilesAttributesSortedForDisplay()) {
+    if (entry->IsOmitted() || entry->IsEphemeral()) {
+      continue;
+    }
+    if (entry->GetPath() == own) {
+      selected = static_cast<NSInteger>(paths.size());
+    }
+    paths.push_back(entry->GetPath().AsUTF8Unsafe());
+    [names addObject:base::SysUTF16ToNSString(entry->GetLocalProfileName())];
+  }
+  SteadSpaceForm* form = [[SteadSpaceForm alloc]
+      initWithTitle:@"New Space"
+               name:@""
+        placeholder:base::SysUTF8ToNSString(NextSpaceName())
+           profiles:names
+           selected:selected
+            confirm:@"Create"];
+  auto weak = weak_factory_.GetWeakPtr();
+  const std::string fallback = own.AsUTF8Unsafe();
+  form.done = ^(NSString* name, NSInteger index) {
+    if (!weak) {
+      return;
+    }
+    const std::string path =
+        index >= 0 && static_cast<size_t>(index) < paths.size()
+            ? paths[static_cast<size_t>(index)]
+            : fallback;
+    weak->CreateSpace(base::SysNSStringToUTF8(name), path);
+  };
+  [objc_->popover close];
+  NSPopover* popover = [[NSPopover alloc] init];
+  popover.behavior = NSPopoverBehaviorSemitransient;
+  popover.contentViewController = form;
+  form.popover = popover;
+  objc_->popover = popover;
+  [popover showRelativeToRect:Anchor(objc_->container, x, y)
+                       ofView:objc_->container
+                preferredEdge:NSRectEdgeMaxY];
+}
+
+void SteadSidebarHost::CreateSpace(const std::string& name,
+                                   const std::string& profile_path) {
+  const base::FilePath path = base::FilePath::FromUTF8Unsafe(profile_path);
+  SpaceInfo space{
+      .id = NewSpaceId(),
+      .name = std::string(base::TrimWhitespaceASCII(name, base::TRIM_ALL)),
+      .profile = path.BaseName().AsUTF8Unsafe()};
+  if (space.name.empty()) {
+    space.name = NextSpaceName();
+  }
+  if (!AddSpace(space)) {
+    return;
+  }
+  if (space.profile == ProfileKey(browser_->GetProfile())) {
+    // Here: turn to it with a new tab.
+    space_ = space.id;
+    chrome::NewTab(browser_, NewTabTypes::kNewTabCommand);
+    ScheduleSync();
+    return;
+  }
+  // Another profile's: it opens in a window of that profile.
+  SpaceToOpen() = space.id;
+  profiles::SwitchToProfile(path, /*always_create=*/true);
+}
+
+void SteadSidebarHost::SpaceMenu(const std::string& id, double x, double y) {
+  if (!objc_ || !objc_->container) {
+    return;
+  }
+  const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+  auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
+  if (it == spaces.end()) {
+    return;
+  }
+  const size_t index = static_cast<size_t>(it - spaces.begin());
+  auto weak = weak_factory_.GetWeakPtr();
+  const std::string space = id;
+  // Each runs once the menu has closed.
+  const auto later = [weak](base::OnceCallback<void(SteadSidebarHost*)> run) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<SteadSidebarHost> host,
+                          base::OnceCallback<void(SteadSidebarHost*)> run) {
+                         if (host) {
+                           std::move(run).Run(host.get());
+                         }
+                       },
+                       weak, std::move(run)));
+  };
+  NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
+  menu.autoenablesItems = NO;
+  [menu addItem:[[SteadBlockItem alloc]
+                    initWithTitle:@"Rename…"
+                              run:^{
+                                later(base::BindOnce(
+                                    [](std::string space, double x, double y,
+                                       SteadSidebarHost* host) {
+                                      host->RenameSpace(space, x, y);
+                                    },
+                                    space, x, y));
+                              }]];
+  [menu addItem:NSMenuItem.separatorItem];
+  for (const auto& [title, delta, enabled] :
+       {std::tuple{@"Move Left", -1, index > 0},
+        std::tuple{@"Move Right", 1, index + 1 < spaces.size()}}) {
+    const int by = delta;
+    SteadBlockItem* item = [[SteadBlockItem alloc]
+        initWithTitle:title
+                  run:^{
+                    later(base::BindOnce(
+                        [](std::string space, int by, SteadSidebarHost* host) {
+                          host->MoveSpaceBy(space, by);
+                        },
+                        space, by));
+                  }];
+    item.enabled = enabled;
+    [menu addItem:item];
+  }
+  [menu addItem:NSMenuItem.separatorItem];
+  [menu addItem:[[SteadBlockItem alloc]
+                    initWithTitle:@"Space Settings…"
+                              run:^{
+                                later(base::BindOnce([](SteadSidebarHost* host) {
+                                  ShowSteadSettings(host->browser_->GetProfile(),
+                                                    "profile");
+                                }));
+                              }]];
+  [menu addItem:NSMenuItem.separatorItem];
+  SteadBlockItem* remove = [[SteadBlockItem alloc]
+      initWithTitle:@"Delete Space…"
+                run:^{
+                  later(base::BindOnce(
+                      [](std::string space, SteadSidebarHost* host) {
+                        host->DeleteSpace(space);
+                      },
+                      space));
+                }];
+  // A profile keeps one space.
+  remove.enabled = spaces.size() > 1;
+  [menu addItem:remove];
+  [menu popUpMenuPositioningItem:nil
+                      atLocation:Anchor(objc_->container, x, y).origin
+                          inView:objc_->container];
+}
+
+void SteadSidebarHost::RenameSpace(const std::string& id, double x, double y) {
+  const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+  auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
+  if (it == spaces.end() || !objc_ || !objc_->container) {
+    return;
+  }
+  SteadSpaceForm* form = [[SteadSpaceForm alloc]
+      initWithTitle:@"Rename Space"
+               name:base::SysUTF8ToNSString(it->name)
+        placeholder:@"Name"
+           profiles:@[]
+           selected:0
+            confirm:@"Rename"];
+  const SpaceInfo before = *it;
+  form.done = ^(NSString* name, NSInteger) {
+    SpaceInfo space = before;
+    space.name = std::string(base::TrimWhitespaceASCII(
+        base::SysNSStringToUTF8(name), base::TRIM_ALL));
+    if (!space.name.empty()) {
+      UpdateSpace(space);
+    }
+  };
+  [objc_->popover close];
+  NSPopover* popover = [[NSPopover alloc] init];
+  popover.behavior = NSPopoverBehaviorSemitransient;
+  popover.contentViewController = form;
+  form.popover = popover;
+  objc_->popover = popover;
+  [popover showRelativeToRect:Anchor(objc_->container, x, y)
+                       ofView:objc_->container
+                preferredEdge:NSRectEdgeMaxY];
+}
+
+void SteadSidebarHost::MoveSpaceBy(const std::string& id, int delta) {
+  const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+  auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
+  if (it == spaces.end()) {
+    return;
+  }
+  const ptrdiff_t to = (it - spaces.begin()) + delta;
+  if (to < 0 || to >= static_cast<ptrdiff_t>(spaces.size())) {
+    return;
+  }
+  // Takes the neighbour's place in the whole list.
+  const std::vector<SpaceInfo> all = AllSpaces();
+  auto there = std::ranges::find(all, spaces[static_cast<size_t>(to)].id,
+                                 &SpaceInfo::id);
+  if (there != all.end()) {
+    MoveSpace(id, static_cast<size_t>(there - all.begin()));
+  }
+}
+
+void SteadSidebarHost::DeleteSpace(const std::string& id) {
+  const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+  auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
+  if (it == spaces.end() || spaces.size() < 2 || !objc_ ||
+      !objc_->container.window) {
+    return;
+  }
+  // Its tabs go to the space before it (the next, for the first).
+  const SpaceInfo& heir =
+      it == spaces.begin() ? *std::next(it) : *std::prev(it);
+  TabStripModel* const model = browser_->GetTabStripModel();
+  int count = 0;
+  for (int i = 0; i < model->count(); ++i) {
+    if (!model->IsTabPinned(i) && SpaceOf(model->GetWebContentsAt(i)) == id) {
+      ++count;
+    }
+  }
+  NSAlert* alert = [[NSAlert alloc] init];
+  alert.messageText = [NSString
+      stringWithFormat:@"Delete “%@”?", base::SysUTF8ToNSString(it->name)];
+  alert.informativeText =
+      count == 0 ? @"It has no tabs."
+      : count == 1
+          ? [NSString stringWithFormat:@"Its tab moves to “%@”.",
+                                       base::SysUTF8ToNSString(heir.name)]
+          : [NSString stringWithFormat:@"Its %d tabs move to “%@”.", count,
+                                       base::SysUTF8ToNSString(heir.name)];
+  [alert addButtonWithTitle:@"Delete"];
+  [alert addButtonWithTitle:@"Cancel"];
+  alert.buttons.firstObject.hasDestructiveAction = YES;
+  auto weak = weak_factory_.GetWeakPtr();
+  const std::string doomed = id;
+  const std::string to = heir.id;
+  [alert beginSheetModalForWindow:objc_->container.window
+                completionHandler:^(NSModalResponse response) {
+                  if (response != NSAlertFirstButtonReturn || !weak) {
+                    return;
+                  }
+                  TabStripModel* const strip = weak->browser_->GetTabStripModel();
+                  for (int i = 0; strip && i < strip->count(); ++i) {
+                    content::WebContents* const contents =
+                        strip->GetWebContentsAt(i);
+                    if (SpaceOf(contents) == doomed) {
+                      weak->PlaceInSpace(contents, to);
+                    }
+                  }
+                  if (weak->space_ == doomed) {
+                    weak->space_ = to;
+                  }
+                  RemoveSpace(doomed);
+                  weak->ScheduleSync();
+                }];
+}
+
 void SteadSidebarHost::PlaceInSpace(content::WebContents* contents,
                                     const std::string& space) {
   const std::string& id = space.empty() ? space_ : space;
@@ -2003,13 +2446,28 @@ void SteadSidebarHost::HandleAction(std::string action,
         }
       }
       return;
-    case ActionType::kSpaceNew:
-      if (IsValidSpaceId(value)) {
-        AddSpace({.id = value,
-                  .name = NextSpaceName(),
-                  .profile = ProfileKey(browser_->GetProfile())});
+    case ActionType::kSpaceNew: {
+      const std::vector<std::string> at = base::SplitString(
+          value, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
+      double x = 0;
+      double y = 0;
+      if (at.size() == 2 && base::StringToDouble(at[0], &x) &&
+          base::StringToDouble(at[1], &y)) {
+        NewSpace(x, y);
       }
       return;
+    }
+    case ActionType::kSpaceMenu: {
+      const std::vector<std::string> at = base::SplitString(
+          value, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
+      double x = 0;
+      double y = 0;
+      if (at.size() == 3 && base::StringToDouble(at[1], &x) &&
+          base::StringToDouble(at[2], &y)) {
+        SpaceMenu(at[0], x, y);
+      }
+      return;
+    }
     case ActionType::kSpaceMove: {
       const int index = ResolveTab(tab_id, /*allow_active=*/false);
       const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
