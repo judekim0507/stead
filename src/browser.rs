@@ -3919,18 +3919,42 @@ impl Browser {
             return Vec::new();
         };
         let rect = self.floating_rect(drag, grid);
-        let mut cards = vec![self.floating_card(drag, item, rect, "floating")];
-        // A split's other tab, carried beside it.
+        // A split's other tab, carried beside it on one card.
         if let Some((partner, above)) = drag.pair
             && let Some(other) = list.iter().find(|item| item.id == partner)
         {
             let y = rect.y + if above { -PITCH } else { PITCH };
-            cards.push(self.floating_card(drag, other, Rect { y, ..rect }, "floating-pair"));
+            let pane = Rect { y: rect.y.min(y), h: PITCH + ROW_HEIGHT, ..rect };
+            let lift = drag.lift.value.clamp(0., 1.);
+            let chosen = self.selection == Some(item.id) || self.selection == Some(partner);
+            let lightness = if chosen { LIFTED_SELECTED } else { lerp(GROUND, LIFTED, lift) };
+            return vec![
+                div()
+                    .absolute()
+                    .left(px(pane.x))
+                    .top(px(pane.y))
+                    .w(px(pane.w))
+                    .h(px(pane.h))
+                    .rounded(px(ROW_RADIUS))
+                    .bg(hsla(0., 0., lightness, 1.))
+                    .shadow(lifted(lift))
+                    .into_any_element(),
+                self.floating_card(drag, item, rect, "floating", false),
+                self.floating_card(drag, other, Rect { y, ..rect }, "floating-pair", false),
+            ];
         }
-        cards
+        vec![self.floating_card(drag, item, rect, "floating", true)]
     }
 
-    fn floating_card(&self, drag: &Drag, item: &Item, rect: Rect, key: &'static str) -> AnyElement {
+    /// One lifted row; `backed`, on its own card, else on its pair's.
+    fn floating_card(
+        &self,
+        drag: &Drag,
+        item: &Item,
+        rect: Rect,
+        key: &'static str,
+        backed: bool,
+    ) -> AnyElement {
         let m = drag.morph.value.clamp(0., 1.);
         let selected = self.selection == Some(item.id);
         let lift = drag.lift.value.clamp(0., 1.);
@@ -3952,8 +3976,7 @@ impl Browser {
             .w(px(rect.w))
             .h(px(rect.h))
             .rounded(px(lerp(ROW_RADIUS, TILE_RADIUS, m)))
-            .bg(hsla(0., 0., lightness, 1.))
-            .shadow(lifted(lift))
+            .when(backed, |s| s.bg(hsla(0., 0., lightness, 1.)).shadow(lifted(lift)))
             .cursor(CursorStyle::ClosedHand)
             .child(
                 div()
