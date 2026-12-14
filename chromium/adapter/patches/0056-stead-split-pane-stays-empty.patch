@@ -1,0 +1,15 @@
+--- a/chrome/browser/resources/tab_search/split_view/app.ts
++++ b/chrome/browser/resources/tab_search/split_view/app.ts
+@@ -228,10 +228,8 @@
+   }
+ 
+   private sortTabs_() {
+-    // If no tabs are eligible for selection, redirect to the regular NTP.
+-    if (this.allEligibleTabs_.length === 0) {
+-      this.redirectToNtp_();
+-    }
++    // Stead: with no tab to put here, the pane stays empty rather than
++    // turning into the regular NTP: Stead's bar over it takes an address.
+     this.allEligibleTabs_.sort((a, b) => {
+       const tabA = a.tab as Tab;
+       const tabB = b.tab as Tab;

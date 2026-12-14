@@ -3121,10 +3121,17 @@ void SteadSidebarHost::ReplaceNewTabPage(content::WebContents* contents,
             if (!host || !page || !IsFreshNewTabPage(page.get())) {
               return;
             }
-            // Not a split's pane: the bar lists tabs to put there.
+            // A split's pane keeps its place: the bar lists tabs to put
+            // there. It shows the empty pane a new split opens with, not
+            // Chromium's new tab page.
             if (const tabs::TabInterface* const tab =
                     tabs::TabInterface::MaybeGetFromContents(page.get());
                 tab && tab->IsSplit()) {
+              content::NavigationController::LoadURLParams params{
+                  GURL(chrome::kChromeUISplitViewNewTabPageURL)};
+              params.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
+              params.should_replace_current_entry = true;
+              page->GetController().LoadURLWithParams(params);
               return;
             }
             TabStripModel* const model = host->browser_->GetTabStripModel();
