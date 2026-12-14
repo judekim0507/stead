@@ -19,24 +19,32 @@
    if (profile && profile->GetPrefs()) {
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
-@@ -4,6 +4,10 @@
- 
+@@ -5,6 +5,11 @@
  #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/views/stead/stead_spaces.h"
  
 +#if BUILDFLAG(IS_MAC)
 +#include "chrome/browser/ui/views/stead/stead_settings_redirect.h"
++#include "chrome/browser/ui/views/stead/stead_sidebar_host.h"
 +#endif
 +
  #include <algorithm>
  #include <memory>
  #include <optional>
-@@ -736,6 +740,13 @@
+@@ -739,6 +744,20 @@
      return nullptr;
    }
  
 +#if BUILDFLAG(IS_MAC)
-+  // Stead: settings open in the native window, never in a tab.
-+  if (stead::MaybeShowNativeSettings(params->initiating_profile, params->url)) {
++  // Stead: settings open in the native window, never in a tab: from a
++  // window, for the space it shows, as History is that space's.
++  Profile* const settings_profile =
++      params->browser
++          ? stead::SteadSidebarHost::ShownProfile(params->browser.get())
++          : nullptr;
++  if (stead::MaybeShowNativeSettings(
++          settings_profile ? settings_profile : params->initiating_profile.get(),
++          params->url)) {
 +    return nullptr;
 +  }
 +#endif

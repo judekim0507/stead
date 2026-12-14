@@ -3285,6 +3285,12 @@ SteadSidebarHost* SteadSidebarHost::For(
 }
 
 // static
+Profile* SteadSidebarHost::ShownProfile(const BrowserWindowInterface* browser) {
+  SteadSidebarHost* const host = For(browser);
+  return host ? host->CurrentProfile() : nullptr;
+}
+
+// static
 bool SteadSidebarHost::SelectAdjacentTab(BrowserWindowInterface* browser,
                                          int delta) {
   SteadSidebarHost* const host = For(browser);

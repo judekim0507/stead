@@ -170,6 +170,9 @@ class SteadSidebarHost : public TabStripModelObserver,
   // or the hidden blank tab.
   static bool ListsTab(tabs::TabInterface* tab);
   static bool OpenInProfile(Profile* profile, const GURL& url);
+  // The profile of the space `browser`'s sidebar shows, or null for a window
+  // without one.
+  static Profile* ShownProfile(const BrowserWindowInterface* browser);
   static bool OwnsWindow(const base::FilePath& path);
   static bool LeaveProfile(const base::FilePath& path);
 
