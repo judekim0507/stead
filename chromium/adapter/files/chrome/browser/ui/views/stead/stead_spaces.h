@@ -26,10 +26,16 @@ namespace stead {
 
 inline constexpr char kSpacesPref[] = "stead.spaces";
 
+// The colors a space can be, by name; Settings and the sidebar draw them.
+inline constexpr const char* kSpaceColors[] = {
+    "gray", "green", "blue", "purple", "yellow", "pink", "red", "orange"};
+// Whether `color` is one of them (or empty, the first).
+bool IsSpaceColor(std::string_view color);
+
 struct SpaceInfo {
   std::string id;
   std::string name;
-  std::string icon;     // An emoji, or empty for a dot.
+  std::string color;    // One of kSpaceColors; empty is the first.
   std::string profile;  // The profile directory's base name ("Default").
 
   bool operator==(const SpaceInfo&) const = default;
@@ -54,9 +60,14 @@ std::string NewSpaceId();
 // "Space 2", "Space 3"…: the first name no space has.
 std::string NextSpaceName();
 
+// Gives a profile just made for a space that space: the first one it was
+// already given (Settings and new windows give every profile one) is renamed
+// and recolored, else `space` is added. Returns its id, or empty on failure.
+std::string ClaimFirstSpace(SpaceInfo space);
+
 // Appends `space`, unless its id is taken or invalid. Returns whether added.
 bool AddSpace(SpaceInfo space);
-// Replaces the space with `space.id`'s name, icon and profile.
+// Replaces the space with `space.id`'s name, color and profile.
 bool UpdateSpace(const SpaceInfo& space);
 // Removes it, unless it is its profile's last.
 bool RemoveSpace(std::string_view id);

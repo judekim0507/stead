@@ -21,6 +21,9 @@
 namespace stead {
 
 inline constexpr char kSpaceExtraDataKey[] = "stead.space";
+// The tag of a window's blank tab, shown while its space has no tabs. No
+// space has this id: theirs are UUIDs.
+inline constexpr char kEmptyTabSpace[] = "stead-empty";
 
 class SpaceTag : public base::SupportsUserData::Data {
  public:
@@ -50,6 +53,11 @@ inline void TagSpace(content::WebContents* contents, std::string id) {
     contents->SetUserData(SpaceTag::Key(),
                           std::make_unique<SpaceTag>(std::move(id)));
   }
+}
+
+// Whether `contents` is its window's blank tab.
+inline bool IsEmptyTab(content::WebContents* contents) {
+  return SpaceOf(contents) == kEmptyTabSpace;
 }
 
 inline void RestoreSpaceFromExtraData(

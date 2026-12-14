@@ -50,11 +50,11 @@ var state: [String: Any] = [
     "profiles": [["path": "/p/Default", "name": "Personal", "avatar_png": "", "current": true],
                  ["path": "/p/Profile 1", "name": "Work", "avatar_png": "", "current": false],
                  ["path": "/p/Profile 2", "name": "School", "avatar_png": "", "current": false]],
-    "spaces": [["id": "a", "name": "Personal", "icon": "🏠", "profile": "/p/Default"],
-               ["id": "b", "name": "Work", "icon": "💼", "profile": "/p/Profile 1"],
-               ["id": "c", "name": "Reading", "icon": "📚", "profile": "/p/Default"],
-               ["id": "d", "name": "Clients", "icon": "", "profile": "/p/Profile 1"],
-               ["id": "e", "name": "School", "icon": "🎓", "profile": "/p/Profile 2"]],
+    "spaces": [["id": "a", "name": "Personal", "color": "gray", "profile": "/p/Default"],
+               ["id": "b", "name": "Work", "color": "blue", "profile": "/p/Default"],
+               ["id": "c", "name": "Reading", "color": "green", "profile": "/p/Default"],
+               ["id": "d", "name": "School", "color": "red", "profile": "/p/Profile 2"],
+               ["id": "e", "name": "Clients", "color": "orange", "profile": "/p/Profile 1"]],
     "version": "159.0.7728.51",
     "default_browser": "no",
     "startup": "restore",
@@ -105,6 +105,12 @@ let action: Action = { _, message in
         DispatchQueue.main.async { text2.withCString { event($0) } }
         return
     }
+    if object["command"] as? String == "profile_delete", let path = object["value"] as? String {
+        var list = state["spaces"] as! [[String: Any]]
+        list.removeAll { $0["profile"] as? String == path }
+        state["spaces"] = list
+        DispatchQueue.main.async { json().withCString { update($0) } }
+    }
     if let command = object["command"] as? String, command.hasPrefix("space_"),
        let value = object["value"] as? [String: Any] {
         var list = state["spaces"] as! [[String: Any]]
@@ -112,14 +118,20 @@ let action: Action = { _, message in
         case "space_update":
             if let i = list.firstIndex(where: { $0["id"] as? String == value["id"] as? String }) {
                 if let name = value["name"] { list[i]["name"] = name }
-                if let icon = value["icon"] { list[i]["icon"] = icon }
+                if let color = value["color"] { list[i]["color"] = color }
             }
         case "space_add":
             let share = value["share"] as? String ?? ""
             list.append(["id": UUID().uuidString.lowercased(), "name": value["name"] ?? "",
-                         "icon": value["icon"] ?? "", "profile": share.isEmpty ? "/p/New" : share])
+                         "color": value["color"] ?? "", "profile": share.isEmpty ? "/p/New" : share])
         case "space_remove":
             list.removeAll { $0["id"] as? String == value["id"] as? String }
+        case "space_move":
+            if let i = list.firstIndex(where: { $0["id"] as? String == value["id"] as? String }),
+               let index = value["index"] as? Int {
+                let space = list.remove(at: i)
+                list.insert(space, at: max(0, min(index, list.count)))
+            }
         default: break
         }
         state["spaces"] = list

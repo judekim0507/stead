@@ -106,7 +106,7 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
       out.push_back(',');
       AppendString("name", space.name, &out);
       out.push_back(',');
-      AppendString("icon", space.icon, &out);
+      AppendString("color", space.color, &out);
       out.push_back('}');
     }
     out.append("],");

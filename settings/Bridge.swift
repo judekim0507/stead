@@ -90,7 +90,8 @@ struct Snapshot: Codable {
         var avatar = -1
         var avatarPng = ""
     }
-    /// Every profile on this Mac, for the list in General.
+    /// Every profile (a space's data) on this Mac; `current` is the one
+    /// whose settings show.
     struct ProfileItem: Codable, Identifiable {
         var path: String
         var name: String
@@ -99,10 +100,12 @@ struct Snapshot: Codable {
         var id: String { path }
     }
     /// A space, in the browser's order; `profile` is the path of the
-    /// profile it belongs to, whose data its tabs use.
+    /// profile whose data its tabs use, which spaces can share. `color` is
+    /// a `SpaceColor` name; "" is gray.
     struct SpaceItem: Codable, Identifiable, Equatable {
         var id: String
         var name: String
+        var color = ""
         var profile: String
     }
     struct Engine: Codable, Identifiable, Hashable {
@@ -399,28 +402,47 @@ final class Store: ObservableObject {
     }
 
     /// Where the window is: a page, within Websites what it shows, and for
-    /// a profile's pages which profile.
+    /// a space's pages which space, and the profile holding its data.
     struct Place: Equatable {
         var page: Page
         var site: String?
         var profile: String?
+        var space: String?
     }
     var place: Place {
-        Place(page: page, site: site, profile: page.perProfile ? viewing ?? shownProfile?.path : nil)
+        Place(
+            page: page, site: site,
+            profile: page.perProfile ? viewing ?? shownProfile?.path : nil,
+            space: page.perProfile ? shownSpace?.id : nil)
     }
     /// The profile asked for, which Chromium may still be loading.
     @Published var viewing: String?
+    /// The space whose page was opened, of those on the shown profile.
+    @Published var viewingSpace: String?
 
-    /// The profile whose own pages show.
+    /// The profile whose data's pages show.
     var shownProfile: Snapshot.ProfileItem? {
         state.profiles.first(where: \.current)
     }
 
-    /// Opens a profile's page, showing that profile's settings.
-    func showProfile(_ path: String) {
-        if path != (viewing ?? shownProfile?.path) {
-            viewing = path
-            command("profile_view", path)
+    /// The space on show: the one opened, else its profile's first.
+    var shownSpace: Snapshot.SpaceItem? {
+        let path = viewing ?? shownProfile?.path
+        let mine = state.spaces.filter { $0.profile == path }
+        return mine.first { $0.id == viewingSpace } ?? mine.first
+    }
+
+    /// The other spaces sharing `space`'s data.
+    func sharing(_ space: Snapshot.SpaceItem) -> [Snapshot.SpaceItem] {
+        state.spaces.filter { $0.profile == space.profile && $0.id != space.id }
+    }
+
+    /// Opens a space's page, with its data's settings.
+    func showSpace(_ space: Snapshot.SpaceItem) {
+        if viewingSpace != space.id { viewingSpace = space.id }
+        if space.profile != (viewing ?? shownProfile?.path) {
+            viewing = space.profile
+            command("profile_view", space.profile)
         }
         if page != .profile { page = .profile }
         if site != nil { site = nil }
@@ -460,6 +482,7 @@ final class Store: ObservableObject {
             viewing = profile
             command("profile_view", profile)
         }
+        if let space = target.space, space != viewingSpace { viewingSpace = space }
         page = target.page
         site = target.site
     }
@@ -727,6 +750,17 @@ final class Store: ObservableObject {
         }
         let parts = target.split(separator: "/", maxSplits: 1).map(String.init)
         guard let first = parts.first, let page = Page(rawValue: first) else { return }
+        // "profile/<id>": that space's page, as its menu in the sidebar asks.
+        if page == .profile, parts.count > 1 {
+            if let space = state.spaces.first(where: { $0.id == parts[1] }) {
+                showSpace(space)
+            } else {
+                self.page = page
+            }
+            site = nil
+            sheet = nil
+            return
+        }
         self.page = page
         site = page == .sites && parts.count > 1 ? parts[1] : nil
         sheet = page != .sites && parts.count > 1 ? parts[1] : nil

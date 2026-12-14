@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include <memory>
+#include <set>
 #include <string>
 
 #include "base/functional/callback.h"
@@ -160,13 +161,28 @@ class SteadSidebarHost : public TabStripModelObserver {
   void PlaceInSpace(content::WebContents* contents,
                     const std::string& space = std::string());
 
+  // A space with no tabs shows the window's blank tab, which is never
+  // listed. EnsureEmptyTab makes it if the window has none (and shows it
+  // when `show`); Settle, after Chromium picks a tab itself (closing one),
+  // keeps the window in its space: on the nearest of its tabs, else blank.
+  void EnsureEmptyTab(bool show);
+  void ScheduleSettle();
+  void Settle();
+  // The index of the unpinned tab of the shown space nearest `index`, other
+  // than `skip`; or kNoTab.
+  int NearestInSpace(int index, int skip) const;
+
   // Spaces, from the shell's + and a dot's right click, at `x, y` in the
-  // shell's points: a popover naming a new space (and with more than one
-  // profile, picking its), and a menu to rename, move or delete one.
+  // shell's points: a popover naming a new space, with its color and whether
+  // it shares another space's data; and a menu to edit, move or delete one.
   void NewSpace(double x, double y);
-  void CreateSpace(const std::string& name, const std::string& profile_path);
+  // `share` is the profile path whose data it uses; empty for its own data
+  // (a new profile, in a new window).
+  void CreateSpace(const std::string& name,
+                   const std::string& color,
+                   const std::string& share);
   void SpaceMenu(const std::string& id, double x, double y);
-  void RenameSpace(const std::string& id, double x, double y);
+  void EditSpace(const std::string& id, double x, double y);
   void MoveSpaceBy(const std::string& id, int delta);
   void DeleteSpace(const std::string& id);
 
@@ -210,8 +226,14 @@ class SteadSidebarHost : public TabStripModelObserver {
   // The space this window shows: where its new tabs go. It follows the
   // active tab, and the shell as it turns to an empty space.
   std::string space_;
-  // Local State's spaces, for their names, icons and order.
+  // Local State's spaces, for their names, colors and order.
   PrefChangeRegistrar spaces_prefs_;
+  // While the blank tab is being added: the inserted tab is it.
+  bool making_empty_ = false;
+  bool settle_scheduled_ = false;
+  // Tabs that were the blank tab until something was opened in them: their
+  // blank entry goes once the page commits, so Back doesn't lead to it.
+  std::set<uint64_t> pruning_;
 
   base::WeakPtrFactory<SteadSidebarHost> weak_factory_{this};
 };

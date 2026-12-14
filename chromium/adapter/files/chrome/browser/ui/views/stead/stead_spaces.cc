@@ -42,7 +42,7 @@ std::optional<SpaceInfo> FromValue(const base::Value& value) {
   SpaceInfo space;
   for (auto [key, field] : {std::pair{"id", &space.id},
                             std::pair{"name", &space.name},
-                            std::pair{"icon", &space.icon},
+                            std::pair{"color", &space.color},
                             std::pair{"profile", &space.profile}}) {
     if (const std::string* text = dict->FindString(key)) {
       *field = *text;
@@ -51,6 +51,9 @@ std::optional<SpaceInfo> FromValue(const base::Value& value) {
   if (!IsValidSpaceId(space.id) || space.profile.empty()) {
     return std::nullopt;
   }
+  if (!IsSpaceColor(space.color)) {
+    space.color.clear();
+  }
   return space;
 }
 
@@ -58,7 +61,7 @@ base::Value ToValue(const SpaceInfo& space) {
   return base::Value(base::DictValue()
                          .Set("id", space.id)
                          .Set("name", space.name)
-                         .Set("icon", space.icon)
+                         .Set("color", space.color)
                          .Set("profile", space.profile));
 }
 
@@ -149,6 +152,11 @@ void EnsureSpaceFor(const std::string& key, const std::string& name) {
   Store(all);
 }
 
+bool IsSpaceColor(std::string_view color) {
+  return color.empty() || std::ranges::find(kSpaceColors, color) !=
+                              std::ranges::end(kSpaceColors);
+}
+
 bool IsValidSpaceId(std::string_view id) {
   return !id.empty() && id.size() <= 64 &&
          std::ranges::all_of(id, [](char c) {
@@ -186,6 +194,17 @@ bool AddSpace(SpaceInfo space) {
   spaces.push_back(std::move(space));
   Store(spaces);
   return true;
+}
+
+std::string ClaimFirstSpace(SpaceInfo space) {
+  for (SpaceInfo first : AllSpaces()) {
+    if (first.profile == space.profile) {
+      first.name = space.name.empty() ? first.name : space.name;
+      first.color = space.color;
+      return UpdateSpace(first) ? first.id : std::string();
+    }
+  }
+  return AddSpace(space) ? space.id : std::string();
 }
 
 bool UpdateSpace(const SpaceInfo& space) {

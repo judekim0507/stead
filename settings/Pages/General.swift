@@ -127,7 +127,8 @@ struct GeneralPage: View {
             ImportSheet(shown: $importing)
         }
         .sheet(isPresented: $addingProfile) {
-            RenameProfile(shown: $addingProfile, adding: true)
+            // Chromium's "Add Profile…": a space with data of its own.
+            NewSpaceSheet(shown: $addingProfile, startSharing: false)
         }
         .sheet(isPresented: $addingLanguage) {
             AddLanguage(shown: $addingLanguage)

@@ -141,6 +141,21 @@ fn white(alpha: f32) -> Hsla {
 fn black(alpha: f32) -> Hsla {
     hsla(0., 0., 0., alpha)
 }
+/// A space's color by the name Chromium gives it (Settings draws the same);
+/// gray, the default, is plain white like the sidebar's other marks.
+fn space_color(name: &str) -> Option<u32> {
+    Some(match name {
+        "green" => 0x0e8f5f,
+        "blue" => 0x0a7cc2,
+        "purple" => 0x6259b0,
+        "yellow" => 0xd08c00,
+        "pink" => 0xc85c78,
+        "red" => 0xd9475a,
+        "orange" => 0xd75a26,
+        _ => return None,
+    })
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -523,6 +538,8 @@ struct Space {
     id: String,
     /// Shown over its dot.
     name: SharedString,
+    /// Its dot's color: one of `space_color`'s names.
+    color: SharedString,
     tabs: Vec<Item>,
     selection: Option<Id>,
     scroll: f32,
@@ -533,6 +550,7 @@ impl Space {
         Self {
             id: String::new(),
             name: SharedString::default(),
+            color: SharedString::default(),
             selection: tabs.first().map(|item| item.id),
             tabs,
             scroll: 0.,
@@ -748,6 +766,7 @@ impl Browser {
             .map(|info| {
                 let mut space = take(&info.id);
                 space.name = info.name.clone().into();
+                space.color = info.color.clone().into();
                 space
             })
             .collect();
@@ -1261,6 +1280,16 @@ impl Browser {
         #[cfg(not(target_os = "macos"))]
         let _ = (action, id, value);
         false
+    }
+
+    /// The address field, for the selected tab; in an empty space, for a
+    /// new one.
+    fn edit_address(&self) {
+        if self.selection.is_some() {
+            self.active_command("omnibox", "");
+        } else {
+            self.command("omnibox", 0, "new-tab");
+        }
     }
 
     fn active_command(&self, action: &str, value: &str) {
@@ -1902,7 +1931,7 @@ impl Browser {
             "t" if cmd && m.shift => self.reopen_tab(cx),
             "t" if cmd => self.new_tab(cx),
             "w" if cmd && !m.shift => self.close_selected(cx),
-            "l" if cmd && self.hosted() => self.active_command("omnibox", ""),
+            "l" if cmd && self.hosted() => self.edit_address(),
             "s" | "\\" if cmd && !self.hosted() => self.toggle_sidebar(cx),
             "d" if cmd && !self.hosted() => self.toggle_pin(cx),
             "r" if cmd => self.reload(cx),
@@ -2342,10 +2371,9 @@ impl Render for Browser {
                 if !space.is_empty() {
                     self.command("space", 0, &space);
                 }
+                // An empty space stays empty: Chromium shows its blank page.
                 if let Some(id) = self.selection {
                     self.command("activate", id, "");
-                } else {
-                    self.command("new", 0, "");
                 }
             }
             cx.play_haptic_feedback(gpui::HapticFeedbackStyle::Alignment);
@@ -2910,7 +2938,7 @@ impl Browser {
                     .cursor_text()
                     .when(self.hosted(), |field| {
                         field.on_click(cx.listener(|this, _: &ClickEvent, _, _| {
-                            this.active_command("omnibox", "");
+                            this.edit_address();
                         }))
                     })
                     .when(self.insecure, |field| {
@@ -3762,6 +3790,15 @@ impl Browser {
                 let lit = (1. - (self.strip.value - ix as f32).abs()).clamp(0., 1.);
                 let name = self.spaces[ix].name.clone();
                 let id = self.spaces[ix].id.clone();
+                // Lit, a space's dot is its color; unlit, a dimmer one.
+                let fill = match space_color(&self.spaces[ix].color) {
+                    Some(color) => {
+                        let channel = |shift: u32| ((color >> shift) & 0xff) as f32 / 255.;
+                        let (h, s, l) = hsl([channel(16), channel(8), channel(0)]);
+                        hsla(h, s, l, lerp(0.45, 1., lit))
+                    }
+                    None => white(lerp(0.25, 0.8, lit)),
+                };
                 div()
                     .id(("space", ix))
                     .when(!name.is_empty(), |dot| {
@@ -3791,9 +3828,9 @@ impl Browser {
                     )
                     .child(
                         div()
-                            .size(px(6.))
+                            .size(px(lerp(6., 7., lit)))
                             .rounded_full()
-                            .bg(white(lerp(0.25, 0.8, lit))),
+                            .bg(fill),
                     )
             })))
             .child(

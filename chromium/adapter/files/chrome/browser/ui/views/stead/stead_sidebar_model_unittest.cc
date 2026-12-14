@@ -49,16 +49,15 @@ TEST(SteadSidebarModelTest, SnapshotFields) {
 TEST(SteadSidebarModelTest, SnapshotSpaces) {
   WindowSnapshot snapshot;
   snapshot.tabs.push_back({.id = 3, .title = "t", .url = "u", .space = "b"});
-  snapshot.spaces.push_back({.id = "a", .name = "Personal", .icon = ""});
-  snapshot.spaces.push_back({.id = "b", .name = "Work", .icon = "\xF0\x9F\x92\xBC"});
+  snapshot.spaces.push_back({.id = "a", .name = "Personal", .color = ""});
+  snapshot.spaces.push_back({.id = "b", .name = "Work", .color = "blue"});
   snapshot.space = "b";
   EXPECT_EQ(SnapshotToJson(snapshot),
             R"({"tabs":[{"id":3,"title":"t","url":"u","pinned":false,)"
             R"("loading":false,"space":"b"}],"active":0,"can_go_back":false,)"
             R"("can_go_forward":false,"spaces":[{"id":"a","name":"Personal",)"
-            R"("icon":""},{"id":"b","name":"Work","icon":")"
-            "\xF0\x9F\x92\xBC"
-            R"("}],"space":"b"})");
+            R"("color":""},{"id":"b","name":"Work","color":"blue"}],)"
+            R"("space":"b"})");
   EXPECT_EQ(ParseActionType("space"), ActionType::kSpace);
   EXPECT_EQ(ParseActionType("space-new"), ActionType::kSpaceNew);
   EXPECT_EQ(ParseActionType("space-move"), ActionType::kSpaceMove);

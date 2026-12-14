@@ -9,7 +9,7 @@
 //
 // Spaces, which Settings shows in their place: each uses one profile's data,
 // and spaces on the same profile share it. The snapshot's "spaces" lists
-// them in order: {id, name, icon, profile (its path)}.
+// them in order: {id, name, color, profile (its path)}.
 
 #include <algorithm>
 #include <memory>
@@ -63,10 +63,9 @@ std::string Trimmed(const std::string* text) {
               : std::string();
 }
 
-// At most a few characters: one emoji, perhaps with modifiers.
-std::string Icon(const std::string* text) {
-  std::string icon = Trimmed(text);
-  return icon.size() <= 32 ? icon : std::string();
+// One of kSpaceColors, else the first.
+std::string Color(const std::string* text) {
+  return text && IsSpaceColor(*text) ? *text : std::string();
 }
 
 // The chosen picture as a base64 PNG, or nothing for initials.
@@ -128,7 +127,7 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
       spaces.Append(base::DictValue()
                         .Set("id", space.id)
                         .Set("name", space.name)
-                        .Set("icon", space.icon)
+                        .Set("color", space.color)
                         .Set("profile", PathOfKey(space.profile).AsUTF8Unsafe()));
     }
     out.Set("spaces", std::move(spaces));
@@ -173,7 +172,7 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
       // This window belongs to the current profile; it can't remove itself.
       if (path == profile()->GetPath() ||
           !Storage().GetProfileAttributesWithPath(path)) {
-        Fail(reply, "Open another profile to delete this one.");
+        Fail(reply, "Open Settings from another space’s window to delete this one and its data.");
         return true;
       }
       g_browser_process->profile_manager()
@@ -197,7 +196,7 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
     const std::string* id = dict->FindString("id");
     if (name == "space_add") {
       const std::string label = Trimmed(dict->FindString("name"));
-      const std::string icon = Icon(dict->FindString("icon"));
+      const std::string color = Color(dict->FindString("color"));
       if (label.empty()) {
         Fail(reply, "Give the space a name.");
         return true;
@@ -212,7 +211,7 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
         }
         AddSpace({.id = NewSpaceId(),
                   .name = label,
-                  .icon = icon,
+                  .color = color,
                   .profile = KeyOfPath(path)});
         return true;
       }
@@ -220,20 +219,20 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
           base::UTF8ToUTF16(label), profiles::GetPlaceholderAvatarIndex(),
           /*is_hidden=*/false,
           base::BindOnce(
-              [](std::string label, std::string icon, Profile* created) {
+              [](std::string label, std::string color, Profile* created) {
                 if (!created) {
                   return;
                 }
-                AddSpace({.id = NewSpaceId(),
-                          .name = std::move(label),
-                          .icon = std::move(icon),
-                          .profile = ProfileKey(created)});
+                ClaimFirstSpace({.id = NewSpaceId(),
+                                 .name = std::move(label),
+                                 .color = std::move(color),
+                                 .profile = ProfileKey(created)});
                 profiles::OpenBrowserWindowForProfile(
                     base::DoNothing(), /*always_create=*/true,
                     /*is_new_profile=*/true,
                     /*open_command_line_urls=*/false, created);
               },
-              label, icon));
+              label, color));
       return true;
     }
     if (!id) {
@@ -254,13 +253,13 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
           return true;
         }
       }
-      if (dict->Find("icon")) {
-        space.icon = Icon(dict->FindString("icon"));
+      if (dict->Find("color")) {
+        space.color = Color(dict->FindString("color"));
       }
       UpdateSpace(space);
     } else if (name == "space_remove") {
       if (!RemoveSpace(*id)) {
-        Fail(reply, "Its data needs one space. Delete the data instead.");
+        Fail(reply, "No other space shares its data. Delete it with its data instead.");
       }
     } else if (name == "space_move") {
       const std::optional<int> index = dict->FindInt("index");

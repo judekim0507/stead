@@ -70,7 +70,7 @@ struct SiteSnapshot {
 struct SpaceSnapshot {
   std::string id;
   std::string name;  // UTF-8.
-  std::string icon;  // An emoji, or empty for a dot.
+  std::string color;  // A kSpaceColors name; empty for the first.
 
   bool operator==(const SpaceSnapshot&) const = default;
 };

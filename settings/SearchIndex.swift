@@ -125,10 +125,15 @@ extension SettingEntry {
         e(.general, "Check spelling while typing", section: "Languages", ["spellcheck", "spell check", "spelling", "autocorrect", "dictionary"]),
         e(.general, "Ask before quitting with ⌘Q", section: "Quitting", ["quit", "warn before quitting", "cmd q", "command q", "confirm quit"]),
 
-        // A profile
-        e(.profile, "Spaces", "Each keeps its own tabs and shares the profile’s history, passwords and sign-ins.", ["new space", "add space", "rename space", "delete space", "move space"]),
-        e(.profile, "Profiles", "Each has its own history, passwords and extensions.", ["add profile", "switch profile", "delete profile", "people", "accounts", "users"]),
-        e(.profile, "Open a window", "Browse as this profile in a new window.", ["new window", "switch profile"]),
+        // Spaces
+        SettingEntry(
+            page: .spaces, title: "New Space", detail: "A space with its own tabs, sharing another space’s data or keeping its own.",
+            terms: ["add space", "create space", "new profile", "add profile", "create profile", "workspace"], sheet: "new"),
+        e(.spaces, "Share data with another space", "History, passwords, extensions and sign-ins, shared or kept apart.", ["shared data", "same profile", "separate data", "own data", "profile", "sync between spaces"]),
+        e(.spaces, "Reorder spaces", "Drag a space, or use its menu.", ["move space", "order", "sort spaces", "rearrange"]),
+        e(.profile, "Color", "Each space’s dot in the sidebar.", ["colour", "space color", "tint", "dot", "edit space", "rename space"]),
+        e(.profile, "Delete space", "Spaces that share its data keep it; the last one takes it along.", ["remove space", "delete profile", "remove profile"]),
+        e(.profile, "Open in a new window", "Browse in a space beside this window.", ["new window", "switch profile", "switch space"]),
         e(.profile, "Import browsing data", "Bookmarks, history and passwords from Chrome, Arc, Safari and other browsers.", ["import", "migrate", "transfer", "switch from chrome", "other browsers", "bring over bookmarks"]),
 
         // Appearance

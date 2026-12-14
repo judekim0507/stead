@@ -25,6 +25,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
@@ -42,11 +43,15 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/grit/branded_strings.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -90,6 +95,7 @@
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
+#include "url/url_constants.h"
 
 // The empty view handed to the shell. The shell adds its GPUI view inside it
 // and is expected to track its bounds (e.g. with an autoresizing mask).
@@ -646,17 +652,64 @@
 }
 @end
 
-// A space's name and, for a new one, its profile: a popover from the
-// sidebar's + or a dot's Rename.
+// A space color's RGB, by its name in kSpaceColors (Settings draws the
+// same).
+static NSColor* SpaceColor(NSString* name) {
+  static const struct {
+    const char* name;
+    int rgb;
+  } kColors[] = {{"gray", 0x8E8E93},   {"green", 0x0E8F5F},
+                 {"blue", 0x0A7CC2},   {"purple", 0x6259B0},
+                 {"yellow", 0xD08C00}, {"pink", 0xC85C78},
+                 {"red", 0xD9475A},    {"orange", 0xD75A26}};
+  int rgb = kColors[0].rgb;
+  for (const auto& color : kColors) {
+    if ([name isEqualToString:@(color.name)]) {
+      rgb = color.rgb;
+    }
+  }
+  return [NSColor colorWithSRGBRed:((rgb >> 16) & 0xFF) / 255.0
+                             green:((rgb >> 8) & 0xFF) / 255.0
+                              blue:(rgb & 0xFF) / 255.0
+                             alpha:1];
+}
+
+// A filled circle in `color`, ringed when `ringed`: a swatch, or a menu
+// item's dot.
+static NSImage* SpaceDot(NSColor* color, CGFloat size, BOOL ringed) {
+  return [NSImage
+       imageWithSize:NSMakeSize(size, size)
+             flipped:NO
+      drawingHandler:^BOOL(NSRect rect) {
+        const CGFloat inset = ringed ? 4 : 0;
+        [color setFill];
+        [[NSBezierPath
+            bezierPathWithOvalInRect:NSInsetRect(rect, inset, inset)] fill];
+        if (ringed) {
+          [color setStroke];
+          NSBezierPath* ring =
+              [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(rect, 1, 1)];
+          ring.lineWidth = 2;
+          [ring stroke];
+        }
+        return YES;
+      }];
+}
+
+// A space's name and color, and for a new one, whether it shares another
+// space's data (and whose): a popover from the sidebar's + or a dot's Edit.
 @interface SteadSpaceForm : NSViewController
-@property(nonatomic, copy) void (^done)(NSString* name, NSInteger profile);
-@property(nonatomic, strong) NSTextField* name;
-@property(nonatomic, strong) NSPopUpButton* profile;
+// `share` is the index of the space whose data it shares, or -1 for its own.
+@property(nonatomic, copy) void (^done)
+    (NSString* name, NSString* color, NSInteger share);
 @property(nonatomic, weak) NSPopover* popover;
+// Without `spaces`, an edit: no sharing to pick.
 - (instancetype)initWithTitle:(NSString*)title
                          name:(NSString*)name
                   placeholder:(NSString*)placeholder
-                     profiles:(NSArray<NSString*>*)profiles
+                        color:(NSString*)color
+                       spaces:(NSArray<NSString*>*)spaces
+                  spaceColors:(NSArray<NSString*>*)spaceColors
                      selected:(NSInteger)selected
                       confirm:(NSString*)confirm;
 @end
@@ -665,26 +718,35 @@
   NSString* _title;
   NSString* _initial;
   NSString* _placeholder;
-  NSArray<NSString*>* _profiles;
+  NSString* _color;
+  NSArray<NSString*>* _spaces;
+  NSArray<NSString*>* _spaceColors;
   NSInteger _selected;
   NSString* _confirm;
+  NSTextField* _name;
+  NSMutableArray<NSButton*>* _swatches;
+  NSButton* _share;
+  NSPopUpButton* _with;
+  NSTextField* _note;
 }
 @synthesize done = _done;
-@synthesize name = _name;
-@synthesize profile = _profile;
 @synthesize popover = _popover;
 
 - (instancetype)initWithTitle:(NSString*)title
                          name:(NSString*)name
                   placeholder:(NSString*)placeholder
-                     profiles:(NSArray<NSString*>*)profiles
+                        color:(NSString*)color
+                       spaces:(NSArray<NSString*>*)spaces
+                  spaceColors:(NSArray<NSString*>*)spaceColors
                      selected:(NSInteger)selected
                       confirm:(NSString*)confirm {
   if ((self = [super initWithNibName:nil bundle:nil])) {
     _title = [title copy];
     _initial = [name copy];
     _placeholder = [placeholder copy];
-    _profiles = [profiles copy];
+    _color = [color copy];
+    _spaces = [spaces copy];
+    _spaceColors = [spaceColors copy];
     _selected = selected;
     _confirm = [confirm copy];
   }
@@ -692,33 +754,55 @@
 }
 
 - (void)loadView {
+  constexpr CGFloat kWidth = 260;
   NSTextField* heading = [NSTextField labelWithString:_title];
   heading.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
 
   _name = [NSTextField textFieldWithString:_initial];
   _name.placeholderString = _placeholder;
   _name.bezelStyle = NSTextFieldRoundedBezel;
-  [_name.widthAnchor constraintEqualToConstant:240].active = YES;
+  [_name.widthAnchor constraintEqualToConstant:kWidth].active = YES;
 
-  NSMutableArray<NSView*>* rows = [NSMutableArray arrayWithObjects:heading, _name, nil];
-  // With more than one profile, which one's history, passwords and sign-ins
-  // the space uses.
-  if (_profiles.count > 1) {
-    _profile = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-    [_profile addItemsWithTitles:_profiles];
-    [_profile selectItemAtIndex:_selected];
-    NSTextField* label = [NSTextField labelWithString:@"Profile"];
-    NSStackView* line = [NSStackView stackViewWithViews:@[ label, _profile ]];
-    line.spacing = 8;
-    NSTextField* note = [NSTextField
-        wrappingLabelWithString:
-            @"Spaces in the same profile share history, passwords, "
-            @"extensions and sign-ins."];
-    note.font = [NSFont systemFontOfSize:11];
-    note.textColor = NSColor.secondaryLabelColor;
-    [note.widthAnchor constraintEqualToConstant:240].active = YES;
-    [rows addObject:line];
-    [rows addObject:note];
+  _swatches = [NSMutableArray array];
+  for (const char* name : stead::kSpaceColors) {
+    NSButton* swatch = [NSButton buttonWithImage:[[NSImage alloc] init]
+                                          target:self
+                                          action:@selector(pickColor:)];
+    swatch.bordered = NO;
+    swatch.identifier = @(name);
+    swatch.toolTip = [@(name) capitalizedString];
+    swatch.accessibilityLabel = swatch.toolTip;
+    [swatch.widthAnchor constraintEqualToConstant:24].active = YES;
+    [swatch.heightAnchor constraintEqualToConstant:24].active = YES;
+    [_swatches addObject:swatch];
+  }
+  [self showColor];
+  NSStackView* colors = [NSStackView stackViewWithViews:_swatches];
+  colors.spacing = (kWidth - 24 * 8) / 7;
+
+  NSMutableArray<NSView*>* rows =
+      [NSMutableArray arrayWithObjects:heading, _name, colors, nil];
+  if (_spaces.count > 0) {
+    // On by default, with the space shown: a new space beside it. Off, it
+    // gets data of its own, which opens in a window of its own.
+    _share = [NSButton checkboxWithTitle:@"Share data with another space"
+                                  target:self
+                                  action:@selector(toggleShare:)];
+    _share.state = NSControlStateValueOn;
+    _with = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    for (NSUInteger i = 0; i < _spaces.count; ++i) {
+      [_with addItemWithTitle:_spaces[i]];
+      _with.lastItem.image =
+          SpaceDot(SpaceColor(_spaceColors[i]), 10, NO);
+    }
+    [_with selectItemAtIndex:_selected];
+    [_with.widthAnchor constraintEqualToConstant:kWidth].active = YES;
+    _note = [NSTextField wrappingLabelWithString:@""];
+    _note.font = [NSFont systemFontOfSize:11];
+    _note.textColor = NSColor.secondaryLabelColor;
+    [_note.widthAnchor constraintEqualToConstant:kWidth].active = YES;
+    [self toggleShare:nil];
+    [rows addObjectsFromArray:@[ _share, _with, _note ]];
   }
 
   NSButton* cancel = [NSButton buttonWithTitle:@"Cancel"
@@ -729,10 +813,10 @@
                                          target:self
                                          action:@selector(confirm:)];
   confirm.keyEquivalent = @"\r";
-  NSStackView* buttons =
-      [NSStackView stackViewWithViews:@[ [[NSView alloc] init], cancel, confirm ]];
+  NSStackView* buttons = [NSStackView
+      stackViewWithViews:@[ [[NSView alloc] init], cancel, confirm ]];
   buttons.spacing = 8;
-  [buttons.widthAnchor constraintEqualToConstant:240].active = YES;
+  [buttons.widthAnchor constraintEqualToConstant:kWidth].active = YES;
   [rows addObject:buttons];
 
   NSStackView* stack = [NSStackView stackViewWithViews:rows];
@@ -740,6 +824,12 @@
   stack.alignment = NSLayoutAttributeLeading;
   stack.spacing = 10;
   [stack setCustomSpacing:6 afterView:heading];
+  [stack setCustomSpacing:14 afterView:colors];
+  if (_with) {
+    [stack setCustomSpacing:6 afterView:_share];
+    [stack setCustomSpacing:6 afterView:_with];
+    [stack setCustomSpacing:14 afterView:_note];
+  }
   stack.translatesAutoresizingMaskIntoConstraints = NO;
   // A popover sizes to its view's constraints; a stack's own edge insets
   // don't count there, so the margin is the container's.
@@ -755,6 +845,32 @@
   self.view = root;
 }
 
+- (void)showColor {
+  for (NSButton* swatch in _swatches) {
+    const BOOL chosen = [swatch.identifier isEqualToString:_color] ||
+                        (_color.length == 0 && swatch == _swatches.firstObject);
+    swatch.image = SpaceDot(SpaceColor(swatch.identifier), 24, chosen);
+    swatch.accessibilityValue = chosen ? @"selected" : nil;
+  }
+}
+
+- (void)pickColor:(NSButton*)sender {
+  _color = [sender.identifier copy];
+  [self showColor];
+}
+
+- (void)toggleShare:(id)sender {
+  const BOOL sharing = _share.state == NSControlStateValueOn;
+  _with.enabled = sharing;
+  _note.stringValue =
+      sharing ? @"It shares history, passwords, extensions and sign-ins "
+                @"with the space you pick, and opens in its window. This "
+                @"can’t be changed later."
+              : @"It keeps its own history, passwords, extensions and "
+                @"sign-ins, and opens in a new window. This can’t be "
+                @"changed later.";
+}
+
 - (void)viewDidAppear {
   [super viewDidAppear];
   // Shown from a menu or the sidebar, the popover isn't key yet: typing
@@ -765,7 +881,9 @@
 
 - (void)confirm:(id)sender {
   if (self.done) {
-    self.done(_name.stringValue, _profile ? _profile.indexOfSelectedItem : -1);
+    const BOOL sharing = _share && _share.state == NSControlStateValueOn;
+    self.done(_name.stringValue, _color ?: @"",
+              sharing ? _with.indexOfSelectedItem : -1);
   }
   [self.popover performClose:nil];
 }
@@ -788,6 +906,9 @@ std::string& SpaceToOpen() {
   static base::NoDestructor<std::string> id;
   return *id;
 }
+
+// The blank tab's page: a shade lighter than the sidebar's ground.
+constexpr SkColor kEmptyPageColor = SkColorSetRGB(30, 30, 30);
 
 // `x, y` from the top-left in the shell's points, in `view`'s coordinates.
 NSRect Anchor(NSView* view, double x, double y) {
@@ -1094,10 +1215,22 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
     for (int i = 0; i < model->count(); ++i) {
       content::WebContents* const contents = model->GetWebContentsAt(i);
       stead::SteadWebStore::CreateForWebContents(contents);
-      if (SpaceOf(contents).empty()) {
+      if (IsEmptyTab(contents)) {
+        contents->SetPageBaseBackgroundColor(kEmptyPageColor);
+      } else if (SpaceOf(contents).empty()) {
         PlaceInSpace(contents);
       }
     }
+    // Every window keeps a blank tab, so closing its last tab leaves it open.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<SteadSidebarHost> host) {
+                         if (host) {
+                           host->EnsureEmptyTab(/*show=*/false);
+                           host->Settle();
+                         }
+                       },
+                       weak_factory_.GetWeakPtr()));
     if (PrefService* state = g_browser_process->local_state()) {
       spaces_prefs_.Init(state);
       spaces_prefs_.Add(kSpacesPref,
@@ -1769,20 +1902,31 @@ void SteadSidebarHost::OnTabStripModelChanged(
   if (change.type() == TabStripModelChange::kInserted) {
     for (const auto& inserted : change.GetInsert()->contents) {
       stead::SteadWebStore::CreateForWebContents(inserted.contents);
-      // New tabs open in the space shown; restored ones keep theirs.
-      if (SpaceOf(inserted.contents).empty()) {
+      if (making_empty_) {
+        inserted.contents->SetPageBaseBackgroundColor(kEmptyPageColor);
+        PlaceInSpace(inserted.contents, kEmptyTabSpace);
+      } else if (SpaceOf(inserted.contents).empty()) {
+        // New tabs open in the space shown; restored ones keep theirs.
         PlaceInSpace(inserted.contents);
       }
     }
   }
-  // The window shows the active tab's space (pins belong to every space).
+  // The window shows the active tab's space (pins belong to every space;
+  // the blank tab to none). After a close, Chromium's pick of the next tab
+  // may lie in another space: the window stays in its own instead.
   if (selection.active_tab_changed() && selection.new_tab &&
+      change.type() != TabStripModelChange::kRemoved &&
       !tab_strip_model->IsTabPinned(
           tab_strip_model->GetIndexOfTab(selection.new_tab))) {
     if (std::string tag = SpaceOf(selection.new_tab->GetContents());
-        !tag.empty()) {
+        !tag.empty() && tag != kEmptyTabSpace) {
       space_ = std::move(tag);
     }
+  }
+  if (change.type() == TabStripModelChange::kRemoved ||
+      (selection.active_tab_changed() && selection.new_tab &&
+       IsEmptyTab(selection.new_tab->GetContents()))) {
+    ScheduleSettle();
   }
   if (selection.active_tab_changed()) {
     focus_after_layout_ = false;
@@ -1871,41 +2015,59 @@ void SteadSidebarHost::NewSpace(double x, double y) {
   if (!manager) {
     return;
   }
-  const base::FilePath own =
-      browser_->GetProfile()->GetOriginalProfile()->GetPath();
-  std::vector<std::string> paths;
+  // Every space whose data still exists, to share; the one shown first in
+  // line.
+  ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
+  std::vector<SpaceInfo> spaces;
+  for (SpaceInfo& space : AllSpaces()) {
+    ProfileAttributesEntry* const entry = storage.GetProfileAttributesWithPath(
+        manager->user_data_dir().AppendASCII(space.profile));
+    if (entry && !entry->IsOmitted() && !entry->IsEphemeral()) {
+      spaces.push_back(std::move(space));
+    }
+  }
   NSMutableArray<NSString*>* names = [NSMutableArray array];
+  NSMutableArray<NSString*>* colors = [NSMutableArray array];
   NSInteger selected = 0;
-  for (ProfileAttributesEntry* entry :
-       manager->GetProfileAttributesStorage()
-           .GetAllProfilesAttributesSortedForDisplay()) {
-    if (entry->IsOmitted() || entry->IsEphemeral()) {
-      continue;
+  for (const SpaceInfo& space : spaces) {
+    if (space.id == space_) {
+      selected = static_cast<NSInteger>(names.count);
     }
-    if (entry->GetPath() == own) {
-      selected = static_cast<NSInteger>(paths.size());
+    [names addObject:base::SysUTF8ToNSString(space.name)];
+    [colors addObject:base::SysUTF8ToNSString(space.color)];
+  }
+  // The first color no space has yet; gray once all are taken.
+  std::string color;
+  for (const char* candidate : kSpaceColors) {
+    if (color.empty() && std::string_view(candidate) != kSpaceColors[0] &&
+        std::ranges::none_of(spaces, [&](const SpaceInfo& space) {
+          return space.color == candidate;
+        })) {
+      color = candidate;
     }
-    paths.push_back(entry->GetPath().AsUTF8Unsafe());
-    [names addObject:base::SysUTF16ToNSString(entry->GetLocalProfileName())];
   }
   SteadSpaceForm* form = [[SteadSpaceForm alloc]
       initWithTitle:@"New Space"
                name:@""
         placeholder:base::SysUTF8ToNSString(NextSpaceName())
-           profiles:names
+              color:base::SysUTF8ToNSString(color)
+             spaces:names
+        spaceColors:colors
            selected:selected
-            confirm:@"Create"];
+            confirm:@"Create Space"];
   auto weak = weak_factory_.GetWeakPtr();
-  const std::string fallback = own.AsUTF8Unsafe();
-  form.done = ^(NSString* name, NSInteger index) {
+  const base::FilePath user_data = manager->user_data_dir();
+  form.done = ^(NSString* name, NSString* picked, NSInteger share) {
     if (!weak) {
       return;
     }
     const std::string path =
-        index >= 0 && static_cast<size_t>(index) < paths.size()
-            ? paths[static_cast<size_t>(index)]
-            : fallback;
-    weak->CreateSpace(base::SysNSStringToUTF8(name), path);
+        share >= 0 && static_cast<size_t>(share) < spaces.size()
+            ? user_data.AppendASCII(spaces[static_cast<size_t>(share)].profile)
+                  .AsUTF8Unsafe()
+            : std::string();
+    weak->CreateSpace(base::SysNSStringToUTF8(name),
+                      base::SysNSStringToUTF8(picked), path);
   };
   [objc_->popover close];
   NSPopover* popover = [[NSPopover alloc] init];
@@ -1919,15 +2081,41 @@ void SteadSidebarHost::NewSpace(double x, double y) {
 }
 
 void SteadSidebarHost::CreateSpace(const std::string& name,
-                                   const std::string& profile_path) {
-  const base::FilePath path = base::FilePath::FromUTF8Unsafe(profile_path);
+                                   const std::string& color,
+                                   const std::string& share) {
   SpaceInfo space{
       .id = NewSpaceId(),
       .name = std::string(base::TrimWhitespaceASCII(name, base::TRIM_ALL)),
-      .profile = path.BaseName().AsUTF8Unsafe()};
+      .color = IsSpaceColor(color) ? color : std::string()};
   if (space.name.empty()) {
     space.name = NextSpaceName();
   }
+  if (share.empty()) {
+    // Data of its own: a new profile, named as the space, in a new window.
+    ProfileManager::CreateMultiProfileAsync(
+        base::UTF8ToUTF16(space.name), profiles::GetPlaceholderAvatarIndex(),
+        /*is_hidden=*/false,
+        base::BindOnce(
+            [](SpaceInfo space, Profile* created) {
+              if (!created) {
+                return;
+              }
+              space.profile = ProfileKey(created);
+              const std::string id = ClaimFirstSpace(space);
+              if (id.empty()) {
+                return;
+              }
+              SpaceToOpen() = id;
+              profiles::OpenBrowserWindowForProfile(
+                  base::DoNothing(), /*always_create=*/true,
+                  /*is_new_profile=*/true, /*open_command_line_urls=*/false,
+                  created);
+            },
+            space));
+    return;
+  }
+  const base::FilePath path = base::FilePath::FromUTF8Unsafe(share);
+  space.profile = path.BaseName().AsUTF8Unsafe();
   if (!AddSpace(space)) {
     return;
   }
@@ -1970,12 +2158,12 @@ void SteadSidebarHost::SpaceMenu(const std::string& id, double x, double y) {
   NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
   menu.autoenablesItems = NO;
   [menu addItem:[[SteadBlockItem alloc]
-                    initWithTitle:@"Rename…"
+                    initWithTitle:@"Edit…"
                               run:^{
                                 later(base::BindOnce(
                                     [](std::string space, double x, double y,
                                        SteadSidebarHost* host) {
-                                      host->RenameSpace(space, x, y);
+                                      host->EditSpace(space, x, y);
                                     },
                                     space, x, y));
                               }]];
@@ -2000,10 +2188,14 @@ void SteadSidebarHost::SpaceMenu(const std::string& id, double x, double y) {
   [menu addItem:[[SteadBlockItem alloc]
                     initWithTitle:@"Space Settings…"
                               run:^{
-                                later(base::BindOnce([](SteadSidebarHost* host) {
-                                  ShowSteadSettings(host->browser_->GetProfile(),
-                                                    "profile");
-                                }));
+                                later(base::BindOnce(
+                                    [](std::string space,
+                                       SteadSidebarHost* host) {
+                                      ShowSteadSettings(
+                                          host->browser_->GetProfile(),
+                                          "profile/" + space);
+                                    },
+                                    space));
                               }]];
   [menu addItem:NSMenuItem.separatorItem];
   SteadBlockItem* remove = [[SteadBlockItem alloc]
@@ -2015,33 +2207,40 @@ void SteadSidebarHost::SpaceMenu(const std::string& id, double x, double y) {
                       },
                       space));
                 }];
-  // A profile keeps one space.
-  remove.enabled = spaces.size() > 1;
+  // The last space on its data goes with the data, unless it is the last
+  // data there is.
+  remove.enabled = spaces.size() > 1 ||
+                   std::ranges::any_of(AllSpaces(), [&](const SpaceInfo& other) {
+                     return other.profile != it->profile;
+                   });
   [menu addItem:remove];
   [menu popUpMenuPositioningItem:nil
                       atLocation:Anchor(objc_->container, x, y).origin
                           inView:objc_->container];
 }
 
-void SteadSidebarHost::RenameSpace(const std::string& id, double x, double y) {
+void SteadSidebarHost::EditSpace(const std::string& id, double x, double y) {
   const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
   auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
   if (it == spaces.end() || !objc_ || !objc_->container) {
     return;
   }
   SteadSpaceForm* form = [[SteadSpaceForm alloc]
-      initWithTitle:@"Rename Space"
+      initWithTitle:@"Edit Space"
                name:base::SysUTF8ToNSString(it->name)
         placeholder:@"Name"
-           profiles:@[]
+              color:base::SysUTF8ToNSString(it->color)
+             spaces:nil
+        spaceColors:nil
            selected:0
-            confirm:@"Rename"];
+            confirm:@"Save"];
   const SpaceInfo before = *it;
-  form.done = ^(NSString* name, NSInteger) {
+  form.done = ^(NSString* name, NSString* color, NSInteger) {
     SpaceInfo space = before;
     space.name = std::string(base::TrimWhitespaceASCII(
         base::SysNSStringToUTF8(name), base::TRIM_ALL));
-    if (!space.name.empty()) {
+    space.color = base::SysNSStringToUTF8(color);
+    if (!space.name.empty() && IsSpaceColor(space.color)) {
       UpdateSpace(space);
     }
   };
@@ -2078,8 +2277,40 @@ void SteadSidebarHost::MoveSpaceBy(const std::string& id, int delta) {
 void SteadSidebarHost::DeleteSpace(const std::string& id) {
   const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
   auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
-  if (it == spaces.end() || spaces.size() < 2 || !objc_ ||
-      !objc_->container.window) {
+  if (it == spaces.end() || !objc_ || !objc_->container.window) {
+    return;
+  }
+  if (spaces.size() < 2) {
+    // The last on its data: the data goes too, and with it its windows.
+    if (std::ranges::none_of(AllSpaces(), [&](const SpaceInfo& other) {
+          return other.profile != it->profile;
+        })) {
+      return;
+    }
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText =
+        [NSString stringWithFormat:@"Delete “%@” and its data?",
+                                   base::SysUTF8ToNSString(it->name)];
+    alert.informativeText =
+        @"No other space shares its data. Its windows close, and its "
+        @"history, passwords, bookmarks and settings are erased from this "
+        @"Mac.";
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    alert.buttons.firstObject.hasDestructiveAction = YES;
+    const base::FilePath path =
+        browser_->GetProfile()->GetOriginalProfile()->GetPath();
+    [alert beginSheetModalForWindow:objc_->container.window
+                  completionHandler:^(NSModalResponse response) {
+                    if (response != NSAlertFirstButtonReturn) {
+                      return;
+                    }
+                    g_browser_process->profile_manager()
+                        ->GetDeleteProfileHelper()
+                        .MaybeScheduleProfileForDeletion(
+                            path, base::DoNothing(),
+                            ProfileMetrics::DELETE_PROFILE_SETTINGS);
+                  }];
     return;
   }
   // Its tabs go to the space before it (the next, for the first).
@@ -2148,6 +2379,98 @@ void SteadSidebarHost::PlaceInSpace(content::WebContents* contents,
           contents->GetWeakPtr()));
 }
 
+void SteadSidebarHost::EnsureEmptyTab(bool show) {
+  TabStripModel* const model = browser_->GetTabStripModel();
+  if (!model || model->empty() || model->closing_all() ||
+      browser_->IsDeleteScheduled()) {
+    return;
+  }
+  for (int i = 0; i < model->count(); ++i) {
+    if (IsEmptyTab(model->GetWebContentsAt(i))) {
+      if (show && model->active_index() != i) {
+        model->ActivateTabAt(i);
+      }
+      return;
+    }
+  }
+  // Added last and in the background: a foreground tab would open the
+  // command bar.
+  making_empty_ = true;
+  chrome::AddTabAt(browser_, GURL(url::kAboutBlankURL), -1,
+                   /*foreground=*/false);
+  making_empty_ = false;
+  if (show) {
+    for (int i = model->count() - 1; i >= 0; --i) {
+      if (IsEmptyTab(model->GetWebContentsAt(i))) {
+        model->ActivateTabAt(i);
+        break;
+      }
+    }
+  }
+}
+
+int SteadSidebarHost::NearestInSpace(int index, int skip) const {
+  TabStripModel* const model = browser_->GetTabStripModel();
+  if (!model) {
+    return TabStripModel::kNoTab;
+  }
+  int best = TabStripModel::kNoTab;
+  for (int i = 0; i < model->count(); ++i) {
+    if (i == skip || model->IsTabPinned(i) ||
+        SpaceOf(model->GetWebContentsAt(i)) != space_) {
+      continue;
+    }
+    // The next one wins a tie, as Chromium picks after a close.
+    if (best == TabStripModel::kNoTab ||
+        std::abs(i - index) < std::abs(best - index) ||
+        (std::abs(i - index) == std::abs(best - index) && i > best)) {
+      best = i;
+    }
+  }
+  return best;
+}
+
+void SteadSidebarHost::ScheduleSettle() {
+  if (settle_scheduled_) {
+    return;
+  }
+  settle_scheduled_ = true;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<SteadSidebarHost> host) {
+                       if (host) {
+                         host->settle_scheduled_ = false;
+                         host->Settle();
+                       }
+                     },
+                     weak_factory_.GetWeakPtr()));
+}
+
+void SteadSidebarHost::Settle() {
+  TabStripModel* const model = browser_->GetTabStripModel();
+  if (!shell_id_ || !model || model->empty() || model->closing_all() ||
+      browser_->IsDeleteScheduled()) {
+    return;
+  }
+  EnsureEmptyTab(/*show=*/false);
+  const int active = model->active_index();
+  if (!model->ContainsIndex(active) || model->IsTabPinned(active)) {
+    return;
+  }
+  const std::string tag = SpaceOf(model->GetWebContentsAt(active));
+  if (tag == space_) {
+    return;
+  }
+  // Blank, or in another space: the nearest tab of this one, else blank.
+  if (const int nearest = NearestInSpace(active, TabStripModel::kNoTab);
+      model->ContainsIndex(nearest)) {
+    model->ActivateTabAt(nearest);
+  } else if (tag != kEmptyTabSpace) {
+    EnsureEmptyTab(/*show=*/true);
+  }
+  ScheduleSync();
+}
+
 WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
   WindowSnapshot snapshot;
   snapshot.insecure = insecure && insecure.Run();
@@ -2168,7 +2491,7 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     }
     for (const SpaceInfo& space : spaces) {
       snapshot.spaces.push_back(
-          {.id = space.id, .name = space.name, .icon = space.icon});
+          {.id = space.id, .name = space.name, .color = space.color});
     }
     snapshot.space = space_;
   }
@@ -2179,10 +2502,39 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     if (!contents) {
       continue;
     }
+    if (IsEmptyTab(contents)) {
+      // Something was opened in it (from the address field): it is a tab
+      // of the space shown now, and another blank one takes its place.
+      if (contents->GetVisibleURL() != GURL(url::kAboutBlankURL)) {
+        contents->SetPageBaseBackgroundColor(std::nullopt);
+        PlaceInSpace(contents, space_);
+        pruning_.insert(TabId(tab));
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(
+                           [](base::WeakPtr<SteadSidebarHost> host) {
+                             if (host) {
+                               host->EnsureEmptyTab(/*show=*/false);
+                             }
+                           },
+                           weak_factory_.GetWeakPtr()));
+      } else {
+        continue;
+      }
+    }
     TabSnapshot entry;
     entry.id = TabId(tab);
     if (!entry.id) {
       continue;
+    }
+    if (pruning_.contains(entry.id) && !contents->IsLoading()) {
+      content::NavigationController& history = contents->GetController();
+      content::NavigationEntry* const last = history.GetLastCommittedEntry();
+      if (last && last->GetURL() != GURL(url::kAboutBlankURL)) {
+        if (history.CanPruneAllButLastCommitted()) {
+          history.PruneAllButLastCommitted();
+        }
+        pruning_.erase(entry.id);
+      }
     }
     if (model->selection_model().size() > 1 && model->IsTabSelected(index)) {
       snapshot.selected.push_back(entry.id);
@@ -2223,7 +2575,8 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
       ++it;
     }
   }
-  if (tabs::TabInterface* const active = model->GetActiveTab()) {
+  if (tabs::TabInterface* const active = model->GetActiveTab();
+      active && !IsEmptyTab(active->GetContents())) {
     snapshot.active = TabId(active);
     if (content::WebContents* const contents = active->GetContents()) {
       snapshot.can_go_back = contents->GetController().CanGoBack();
@@ -2427,8 +2780,24 @@ void SteadSidebarHost::HandleAction(std::string action,
       return;
     }
     case ActionType::kClose: {
-      const int index = ResolveTab(tab_id, /*allow_active=*/false);
+      int index = ResolveTab(tab_id, /*allow_active=*/false);
       if (editable && model->ContainsIndex(index)) {
+        // The next tab is the nearest in this space, else the blank one; not
+        // Chromium's pick, which may be in another space.
+        if (index == model->active_index() && !model->IsTabPinned(index)) {
+          content::WebContents* const closing =
+              model->GetWebContentsAt(index);
+          if (const int next = NearestInSpace(index, index);
+              model->ContainsIndex(next)) {
+            model->ActivateTabAt(next);
+          } else {
+            EnsureEmptyTab(/*show=*/true);
+          }
+          index = model->GetIndexOfWebContents(closing);
+          if (!model->ContainsIndex(index)) {
+            return;
+          }
+        }
         // Goes through beforeunload; a cancelled close leaves the tab and the
         // next snapshot still lists it.
         model->CloseWebContentsAt(
@@ -2438,10 +2807,15 @@ void SteadSidebarHost::HandleAction(std::string action,
       return;
     }
     case ActionType::kSpace:
-      // Turned to (from a swipe or a dot); its tab follows, or a new one.
+      // Turned to (from a swipe or a dot); its tab follows, or with none,
+      // the blank tab.
       for (const SpaceInfo& space : SpacesFor(browser_->GetProfile())) {
         if (space.id == value) {
           space_ = value;
+          if (NearestInSpace(0, TabStripModel::kNoTab) ==
+              TabStripModel::kNoTab) {
+            EnsureEmptyTab(/*show=*/true);
+          }
           ScheduleSync();
         }
       }

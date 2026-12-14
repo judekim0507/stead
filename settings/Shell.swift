@@ -10,7 +10,11 @@ enum Page: String, CaseIterable, Identifiable {
     case general, appearance, search, privacy, history, bookmarks, downloads, sites, passwords, autofill, extensions, system, about
     /// Reached from About, not the sidebar.
     case experiments
-    /// One profile's own settings, from the sidebar's Profiles.
+    /// Every space, and making one.
+    case spaces
+    /// One space: its name and color, and the settings of its data (its
+    /// profile's), reached from Spaces. The raw value is what Chromium asks
+    /// for.
     case profile
 
     var id: String { rawValue }
@@ -31,12 +35,13 @@ enum Page: String, CaseIterable, Identifiable {
         case .system: "System"
         case .about: "About Stead"
         case .experiments: "Experiments"
-        case .profile: "Profile"
+        case .spaces: "Spaces"
+        case .profile: "Space"
         }
     }
 
-    /// Pages about one profile, reached from its page; the rest are the
-    /// same for every profile.
+    /// Pages about one space's data, reached from its page; the rest are
+    /// the same for every space.
     var perProfile: Bool {
         switch self {
         case .profile, .privacy, .sites, .passwords, .autofill, .extensions, .history, .bookmarks, .downloads:
@@ -71,7 +76,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .system: "cpu"
         case .about: "info"
         case .experiments: "flask.fill"
-        case .profile: "person.crop.circle.fill"
+        case .spaces: "rectangle.stack.fill"
+        case .profile: "square.fill"
         }
     }
 
@@ -122,10 +128,12 @@ enum Page: String, CaseIterable, Identifiable {
              "restore defaults"]
         case .about: ["version", "chromium", "licenses", "update"]
         case .experiments: ["flags", "chrome flags", "about flags", "experimental", "features", "labs"]
+        case .spaces:
+            ["space", "spaces", "new space", "add space", "profile", "profiles", "add profile",
+             "workspace", "share data", "shared data", "separate", "reorder", "color"]
         case .profile:
-            ["profile", "profiles", "picture", "avatar", "rename", "add profile", "delete profile",
-             "switch profile", "import", "other browsers", "space", "spaces", "new space",
-             "rename space", "delete space"]
+            ["space", "rename space", "delete space", "color", "edit space", "profile",
+             "delete profile", "switch profile", "new window", "import", "other browsers"]
         }
     }
 
@@ -135,7 +143,7 @@ enum Page: String, CaseIterable, Identifiable {
             || keywords.contains { $0.contains(query) }
     }
 
-    /// The pages for every profile; the sidebar lists the profiles between.
+    /// The pages for every space; the sidebar's Spaces follows them.
     static let browserWide: [Page] = [.general, .appearance, .search, .system]
     static let closing: [Page] = [.about]
 }
@@ -200,7 +208,7 @@ struct SettingsView: View {
             store.find = nil
         }
         .onChange(of: store.place, initial: true) { _, place in
-            let name = store.shownProfile?.name ?? ""
+            let name = store.shownSpace?.name ?? ""
             SettingsWindow.shared.retitle(place.page == .profile && !name.isEmpty ? name : place.page.title)
         }
     }
@@ -223,7 +231,6 @@ private struct Sidebar: View {
     var searching: FocusState<Bool>.Binding
     let move: (Int) -> Void
     let submit: () -> Void
-    @State private var adding = false
 
     private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -237,7 +244,7 @@ private struct Sidebar: View {
                 VStack(alignment: .leading, spacing: 2) {
                     let found = Set(results.map(\.entry.page))
                     pages(Page.browserWide.filter { !isSearching || found.contains($0) })
-                    profiles(found: found)
+                    spaces(found: found)
                     let closing = Page.closing.filter { !isSearching || found.contains($0) }
                     if !closing.isEmpty {
                         SidebarHeader("Stead")
@@ -255,7 +262,6 @@ private struct Sidebar: View {
             }
         }
         .background(VisualEffect(material: .sidebar).ignoresSafeArea())
-        .sheet(isPresented: $adding) { RenameProfile(shown: $adding, adding: true) }
     }
 
     @ViewBuilder private func pages(_ shown: [Page]) -> some View {
@@ -267,37 +273,16 @@ private struct Sidebar: View {
         }
     }
 
-    /// Every profile, each opening its own page; searching keeps the one on
-    /// show when its pages have results.
-    @ViewBuilder private func profiles(found: Set<Page>) -> some View {
-        let shownPath = store.shownProfile?.path
-        let list = isSearching
-            ? store.state.profiles.filter { $0.path == shownPath && found.contains { $0.perProfile } }
-            : store.state.profiles
-        if !list.isEmpty || !isSearching {
-            SidebarHeader("Profiles")
-            ForEach(list) { item in
-                SidebarRow(
-                    selected: !isSearching && store.page.perProfile && item.path == shownPath,
-                    action: {
-                        store.showProfile(item.path)
-                        if !query.isEmpty { query = "" }
-                    }
-                ) {
-                    ProfileAvatar(name: item.name, png: item.avatarPng, size: 20)
-                    Text(item.name.isEmpty ? "Profile" : item.name)
-                        .lineLimit(1)
-                }
-            }
-            if !isSearching {
-                SidebarRow(selected: false, action: { adding = true }) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
-                    Text("Add Profile…")
-                        .foregroundStyle(.secondary)
-                }
+    /// Spaces, which also holds each space's own pages: it stays lit on
+    /// them, and a search that finds something on them keeps it.
+    @ViewBuilder private func spaces(found: Set<Page>) -> some View {
+        if !isSearching || found.contains(where: { $0 == .spaces || $0.perProfile }) {
+            SidebarRow(
+                selected: !isSearching && (store.page == .spaces || store.page.perProfile),
+                action: { pick(.spaces) }
+            ) {
+                Tile(symbol: Page.spaces.symbol, size: 20)
+                Text(Page.spaces.label)
             }
         }
     }
@@ -396,131 +381,6 @@ private struct SearchField: View {
     }
 }
 
-/// The profile's picture, or its initial on grey.
-struct ProfileAvatar: View {
-    let name: String
-    let png: String
-    var size: CGFloat = 28
-
-    var body: some View {
-        if let data = Data(base64Encoded: png), let image = NSImage(data: data) {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .clipShape(Circle())
-                .frame(width: size, height: size)
-        } else {
-            ZStack {
-                Circle().fill(
-                    LinearGradient(
-                        colors: [Color(white: 0.52), Color(white: 0.32)],
-                        startPoint: .top, endPoint: .bottom))
-                Text(String(name.first ?? "S").uppercased())
-                    .font(.system(size: size * 0.46, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: size, height: size)
-        }
-    }
-}
-
-/// Editing this profile's name and picture, or, `adding`, making a new one.
-struct RenameProfile: View {
-    @EnvironmentObject var store: Store
-    @Binding var shown: Bool
-    var adding = false
-    @State private var name = ""
-    @State private var avatar = -1
-    @State private var avatars: [(index: Int, label: String, png: String)] = []
-    @State private var error: String?
-
-    var body: some View {
-        SheetForm(
-            title: adding ? "Add a Profile" : "Edit Profile",
-            message: adding
-                ? "A profile keeps its own history, passwords, extensions and sign-ins. It opens in a new window."
-                : "Stead shows these in the menu bar and the Profiles menu.",
-            confirm: adding ? "Add" : "Save", error: error,
-            canConfirm: !name.trimmingCharacters(in: .whitespaces).isEmpty,
-            cancel: { shown = false },
-            done: save
-        ) {
-            SheetField(label: "Name", text: $name)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Picture")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(44), spacing: 8), count: 7), spacing: 8) {
-                        choice(-1, label: "Initials") {
-                            ProfileAvatar(name: name, png: "", size: 40)
-                        }
-                        ForEach(avatars, id: \.index) { item in
-                            choice(item.index, label: item.label) {
-                                ProfileAvatar(name: name, png: item.png, size: 40)
-                            }
-                        }
-                    }
-                    .padding(4)
-                }
-                .frame(height: 160)
-            }
-        }
-        .onAppear {
-            if !adding {
-                name = store.state.profile.name
-                avatar = store.state.profile.avatar
-            }
-            let list = store.request("profile_avatars").values["avatars"] as? [[String: Any]] ?? []
-            avatars = list.compactMap { item in
-                guard let index = item["index"] as? Int, let png = item["png"] as? String else { return nil }
-                return (index, item["label"] as? String ?? "", png)
-            }
-        }
-    }
-
-    private func choice<Content: View>(
-        _ index: Int, label: String, @ViewBuilder content: () -> Content
-    ) -> some View {
-        Button {
-            avatar = index
-        } label: {
-            content()
-                .padding(2)
-                .overlay(
-                    Circle().strokeBorder(
-                        avatar == index ? Color.accentColor : .clear, lineWidth: 2.5))
-        }
-        .buttonStyle(.plain)
-        .help(label)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(avatar == index ? .isSelected : [])
-    }
-
-    private func save() {
-        if adding {
-            let reply = store.request("profile_add", ["name": name, "avatar": avatar])
-            if reply.ok { shown = false } else { error = reply.error }
-            return
-        }
-        if name != store.state.profile.name {
-            let reply = store.request("profile_rename", name)
-            guard reply.ok else {
-                error = reply.error
-                return
-            }
-        }
-        if avatar != store.state.profile.avatar {
-            let reply = store.request("profile_avatar", avatar)
-            guard reply.ok else {
-                error = reply.error
-                return
-            }
-        }
-        shown = false
-    }
-}
-
 private struct SidebarRow<Label: View>: View {
     let selected: Bool
     let action: () -> Void
@@ -591,7 +451,8 @@ private struct Detail: View {
             case .system: SystemPage()
             case .about: AboutPage()
             case .experiments: ExperimentsPage()
-            case .profile: ProfilePage()
+            case .spaces: SpacesPage()
+            case .profile: SpacePage()
             }
         }
         .formStyle(.grouped)
@@ -601,20 +462,37 @@ private struct Detail: View {
         .background(RevealSeeker(reveal: store.reveal))
         .titleBar {
             HStack(spacing: 8) {
-                let profile = store.shownProfile
+                let space = store.shownSpace
+                if store.page.perProfile {
+                    // Up to Spaces, and to the space these settings belong to.
+                    Crumb(help: Page.spaces.title) {
+                        store.page = .spaces
+                        store.site = nil
+                    } label: {
+                        Tile(symbol: Page.spaces.symbol, size: 24)
+                    }
+                    Chevron()
+                }
                 if store.page == .profile {
-                    ProfileAvatar(name: profile?.name ?? "", png: profile?.avatarPng ?? "", size: 24)
-                    Text(profile.map { $0.name.isEmpty ? "Profile" : $0.name } ?? "Profile")
+                    SpaceDot(color: space?.color ?? "", size: 14)
+                        .frame(width: 24, height: 24)
+                    Text(space.map { $0.name.isEmpty ? "Space" : $0.name } ?? "Space")
                         .font(.system(size: 15, weight: .bold))
                         .lineLimit(1)
                 } else {
-                    if store.page.perProfile, let profile {
-                        // Up to the profile these settings belong to.
-                        Crumb(help: "\(profile.name)’s settings") {
+                    if store.page.perProfile, let space {
+                        Crumb(help: "\(space.name)’s settings") {
                             store.page = .profile
                             store.site = nil
                         } label: {
-                            ProfileAvatar(name: profile.name, png: profile.avatarPng, size: 24)
+                            HStack(spacing: 6) {
+                                SpaceDot(color: space.color, size: 10)
+                                Text(space.name.isEmpty ? "Space" : space.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(height: 24)
                         }
                         Chevron()
                     }

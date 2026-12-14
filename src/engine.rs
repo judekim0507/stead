@@ -50,6 +50,9 @@ pub struct Snapshot {
 pub struct SpaceInfo {
     pub id: String,
     pub name: String,
+    /// One of the colors Chromium names; empty for gray.
+    #[serde(default)]
+    pub color: String,
 }
 
 #[derive(Deserialize)]
