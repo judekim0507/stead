@@ -29,6 +29,7 @@
 // selected. Otherwise the active tab alone is selected.
 // An optional "insecure":true flags an active Chromium security warning.
 // An optional "extensions_menu":true: the extensions menu is open.
+// An optional "private":true: the window browses privately.
 // Tab ids are stable for the life of a tab. "active" is 0 when there is no
 // active tab. Favicon changes are delivered separately before sync.
 //

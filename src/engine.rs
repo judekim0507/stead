@@ -36,6 +36,9 @@ pub struct Snapshot {
     /// The extensions menu is open from the address row's button.
     #[serde(default)]
     pub extensions_menu: bool,
+    /// The window browses privately.
+    #[serde(default)]
+    pub private: bool,
     /// The active tab is a search engine's results.
     #[serde(default)]
     pub query: Option<Query>,

@@ -2620,6 +2620,7 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
   WindowSnapshot snapshot;
   snapshot.insecure = insecure && insecure.Run();
   snapshot.extensions_menu = extensions_menu_observation_.IsObserving();
+  snapshot.off_the_record = browser_->GetProfile()->IsOffTheRecord();
   TabStripModel* const model = browser_->GetTabStripModel();
   if (!model) {
     return snapshot;

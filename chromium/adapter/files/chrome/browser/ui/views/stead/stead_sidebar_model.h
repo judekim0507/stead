@@ -86,6 +86,8 @@ struct WindowSnapshot {
   bool insecure = false;
   // The extensions menu is open from the shell's button.
   bool extensions_menu = false;
+  // The window browses privately (an off-the-record profile).
+  bool off_the_record = false;
   bool can_go_back = false;
   bool can_go_forward = false;
   // The active tab is a search engine's results: its name and the query.

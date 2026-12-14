@@ -617,6 +617,8 @@ pub struct Browser {
     /// must not open it again.
     extensions_menu: bool,
     extensions_dismiss: bool,
+    /// The window browses privately: the address row says so.
+    private: bool,
     /// The active tab is a search engine's results: its name and the query.
     query: Option<(SharedString, SharedString)>,
     /// Editing the address field (Chromium's text field sits over ours), its
@@ -826,6 +828,7 @@ impl Browser {
         }
         let mut changed = self.insecure != snapshot.insecure
             || self.extensions_menu != snapshot.extensions_menu
+            || self.private != snapshot.private
             || self.can_go_back != snapshot.can_go_back
             || self.can_go_forward != snapshot.can_go_forward;
         let query = snapshot
@@ -881,6 +884,7 @@ impl Browser {
         }
         self.insecure = snapshot.insecure;
         self.extensions_menu = snapshot.extensions_menu;
+        self.private = snapshot.private;
         self.can_go_back = snapshot.can_go_back;
         self.can_go_forward = snapshot.can_go_forward;
         let was_empty = self.tabs.is_empty() && self.pinned.is_empty();
@@ -1210,6 +1214,7 @@ impl Browser {
             insecure: false,
             extensions_menu: false,
             extensions_dismiss: false,
+            private: false,
             query: None,
             editing: false,
             suggestions: Vec::new(),
@@ -2931,6 +2936,9 @@ impl Browser {
             .current()
             .map(|site| site.host.clone())
             .filter(|host| !host.is_empty());
+        // A private window says so: before its page's host, or, with none,
+        // in the field's prompt.
+        let empty = host.is_none() && self.query.is_none();
         div()
             .id("address")
             .h(px(36.))
@@ -2958,6 +2966,15 @@ impl Browser {
                             this.edit_address();
                         }))
                     })
+                    .when(self.private && !empty, |field| {
+                        field.child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(0xb7a6ff))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Private"),
+                        )
+                    })
                     .when(self.insecure, |field| {
                         field.child(
                             div()
@@ -2977,8 +2994,10 @@ impl Browser {
                                 ..Default::default()
                             })
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(if host.is_some() || self.query.is_some() {
+                            .text_color(if !empty {
                                 white(0.92)
+                            } else if self.private {
+                                hsla(0.699, 1., 0.826, 0.65)
                             } else {
                                 white(0.4)
                             })
@@ -2993,7 +3012,13 @@ impl Browser {
                                     .child(div().text_color(white(0.55)).child(terms.clone()))
                                     .into_any_element(),
                                 None => host
-                                    .unwrap_or_else(|| "Search or enter address".into())
+                                    .unwrap_or_else(|| {
+                                        if self.private {
+                                            "Search privately".into()
+                                        } else {
+                                            "Search or enter URL".into()
+                                        }
+                                    })
                                     .into_any_element(),
                             }),
                     ),

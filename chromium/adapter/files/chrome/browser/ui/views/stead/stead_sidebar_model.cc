@@ -120,6 +120,10 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
     out.push_back(',');
     AppendBool("extensions_menu", true, &out);
   }
+  if (snapshot.off_the_record) {
+    out.push_back(',');
+    AppendBool("private", true, &out);
+  }
   if (!snapshot.search_terms.empty()) {
     out.append(",\"query\":{");
     AppendString("engine", snapshot.search_engine, &out);
