@@ -2720,9 +2720,17 @@ void SteadSidebarHost::TabMenu(uint64_t tab_id, double x, double y) {
   menu.autoenablesItems = NO;
   [menu addItem:item(@"Reload", ^{ command(TabCommand::kReload); })];
   [menu addItem:item(@"Duplicate", ^{ command(TabCommand::kDuplicate); })];
-  [menu addItem:item(pinned ? @"Unpin Tab" : @"Pin Tab", ^{
-          action("pin", pinned ? "0" : "1");
-        })];
+  // A split's tab can't pin; its pair can swap sides or come apart.
+  if (model->GetTabAtIndex(index)->IsSplit()) {
+    [menu addItem:item(@"Swap Views", ^{ command(TabCommand::kSwapSplit); })];
+    [menu addItem:item(@"Separate Views", ^{
+            command(TabCommand::kSeparateSplit);
+          })];
+  } else {
+    [menu addItem:item(pinned ? @"Unpin Tab" : @"Pin Tab", ^{
+            action("pin", pinned ? "0" : "1");
+          })];
+  }
   const bool muted = contents->IsAudioMuted();
   [menu addItem:item(muted ? @"Unmute Tab" : @"Mute Tab", ^{
           action("mute", muted ? "0" : "1");
@@ -2787,6 +2795,20 @@ void SteadSidebarHost::RunTabCommand(uint64_t tab_id, TabCommand which) {
     case TabCommand::kDuplicate:
       chrome::DuplicateTabAt(browser_, index);
       return;
+    case TabCommand::kSwapSplit:
+    case TabCommand::kSeparateSplit: {
+      const std::optional<split_tabs::SplitTabId> split =
+          model->GetTabAtIndex(index)->GetSplit();
+      if (!split) {
+        return;
+      }
+      if (which == TabCommand::kSwapSplit) {
+        model->ReverseTabsInSplit(*split);
+      } else {
+        model->RemoveSplit(*split);
+      }
+      return;
+    }
     case TabCommand::kCopyLink:
       ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
           .WriteText(base::UTF8ToUTF16(contents->GetVisibleURL().spec()));
@@ -3789,7 +3811,15 @@ void SteadSidebarHost::HandleAction(std::string action,
       if (std::ranges::any_of(spaces, [&](const SpaceInfo& space) {
             return space.id == value;
           })) {
-        PlaceInSpace(model->GetWebContentsAt(index), value);
+        // A split goes whole: its two tabs share a space.
+        const std::optional<split_tabs::SplitTabId> split =
+            model->GetTabAtIndex(index)->GetSplit();
+        for (int i = 0; i < model->count(); ++i) {
+          if (i == index ||
+              (split && model->GetTabAtIndex(i)->GetSplit() == split)) {
+            PlaceInSpace(model->GetWebContentsAt(i), value);
+          }
+        }
         ScheduleSync();
       }
       return;
