@@ -127,7 +127,7 @@ struct GeneralPage: View {
             ImportSheet(shown: $importing)
         }
         .sheet(isPresented: $addingProfile) {
-            RenameProfile(shown: $addingProfile, adding: true)
+            SpaceSheet(shown: $addingProfile)
         }
         .sheet(isPresented: $addingLanguage) {
             AddLanguage(shown: $addingLanguage)

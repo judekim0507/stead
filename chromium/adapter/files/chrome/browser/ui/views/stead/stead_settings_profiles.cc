@@ -6,10 +6,17 @@
 // Profiles: every profile on this Mac, opening one, adding one and deleting
 // one, in place of Chromium's profile picker. The snapshot's "profiles"
 // lists them: {path, name, avatar_png, current}.
+//
+// Spaces, which Settings shows in their place: each uses one profile's data,
+// and spaces on the same profile share it. The snapshot's "spaces" lists
+// them in order: {id, name, icon, profile (its path)}.
 
+#include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/base64.h"
 #include "base/files/file_path.h"
@@ -30,6 +37,7 @@
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_window.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
+#include "chrome/browser/ui/views/stead/stead_spaces.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/image/image.h"
 
@@ -39,6 +47,26 @@ namespace {
 
 ProfileAttributesStorage& Storage() {
   return g_browser_process->profile_manager()->GetProfileAttributesStorage();
+}
+
+base::FilePath PathOfKey(const std::string& key) {
+  return g_browser_process->profile_manager()->user_data_dir().Append(
+      base::FilePath::FromUTF8Unsafe(key));
+}
+
+std::string KeyOfPath(const base::FilePath& path) {
+  return path.BaseName().AsUTF8Unsafe();
+}
+
+std::string Trimmed(const std::string* text) {
+  return text ? std::string(base::TrimWhitespaceASCII(*text, base::TRIM_ALL))
+              : std::string();
+}
+
+// At most a few characters: one emoji, perhaps with modifiers.
+std::string Icon(const std::string* text) {
+  std::string icon = Trimmed(text);
+  return icon.size() <= 32 ? icon : std::string();
 }
 
 // The chosen picture as a base64 PNG, or nothing for initials.
@@ -62,6 +90,7 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
   Profiles(Profile* profile, base::RepeatingClosure changed, Emit emit)
       : Section(profile, std::move(changed), std::move(emit)) {
     observation_.Observe(&Storage());
+    WatchLocal({kSpacesPref});
   }
 
   void Add(base::DictValue& out) override {
@@ -79,11 +108,38 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
               .Set("current", entry->GetPath() == profile()->GetPath()));
     }
     out.Set("profiles", std::move(list));
+
+    // Every profile shows as at least one space; spaces of a deleted
+    // profile are left out.
+    std::vector<std::string> keys;
+    for (ProfileAttributesEntry* entry :
+         Storage().GetAllProfilesAttributesSortedForDisplay()) {
+      if (!entry->IsOmitted() && !entry->IsEphemeral()) {
+        keys.push_back(KeyOfPath(entry->GetPath()));
+        EnsureSpaceFor(keys.back(),
+                       base::UTF16ToUTF8(entry->GetLocalProfileName()));
+      }
+    }
+    base::ListValue spaces;
+    for (const SpaceInfo& space : AllSpaces()) {
+      if (std::ranges::find(keys, space.profile) == keys.end()) {
+        continue;
+      }
+      spaces.Append(base::DictValue()
+                        .Set("id", space.id)
+                        .Set("name", space.name)
+                        .Set("icon", space.icon)
+                        .Set("profile", PathOfKey(space.profile).AsUTF8Unsafe()));
+    }
+    out.Set("spaces", std::move(spaces));
   }
 
   bool Command(std::string_view name,
                const base::Value& value,
                base::DictValue& reply) override {
+    if (name.starts_with("space_")) {
+      return SpaceCommand(name, value, reply);
+    }
     if (name == "profile_open" && value.is_string()) {
       profiles::SwitchToProfile(base::FilePath::FromUTF8Unsafe(value.GetString()),
                                 /*always_create=*/false);
@@ -125,6 +181,93 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
           .MaybeScheduleProfileForDeletion(
               path, base::DoNothing(),
               ProfileMetrics::DELETE_PROFILE_SETTINGS);
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  bool SpaceCommand(std::string_view name,
+                    const base::Value& value,
+                    base::DictValue& reply) {
+    const base::DictValue* dict = value.GetIfDict();
+    if (!dict) {
+      return false;
+    }
+    const std::string* id = dict->FindString("id");
+    if (name == "space_add") {
+      const std::string label = Trimmed(dict->FindString("name"));
+      const std::string icon = Icon(dict->FindString("icon"));
+      if (label.empty()) {
+        Fail(reply, "Give the space a name.");
+        return true;
+      }
+      // Shares a profile's data, or gets its own.
+      if (const std::string* share = dict->FindString("share");
+          share && !share->empty()) {
+        const base::FilePath path = base::FilePath::FromUTF8Unsafe(*share);
+        if (!Storage().GetProfileAttributesWithPath(path)) {
+          Fail(reply, "That space's data is gone.");
+          return true;
+        }
+        AddSpace({.id = NewSpaceId(),
+                  .name = label,
+                  .icon = icon,
+                  .profile = KeyOfPath(path)});
+        return true;
+      }
+      ProfileManager::CreateMultiProfileAsync(
+          base::UTF8ToUTF16(label), profiles::GetPlaceholderAvatarIndex(),
+          /*is_hidden=*/false,
+          base::BindOnce(
+              [](std::string label, std::string icon, Profile* created) {
+                if (!created) {
+                  return;
+                }
+                AddSpace({.id = NewSpaceId(),
+                          .name = std::move(label),
+                          .icon = std::move(icon),
+                          .profile = ProfileKey(created)});
+                profiles::OpenBrowserWindowForProfile(
+                    base::DoNothing(), /*always_create=*/true,
+                    /*is_new_profile=*/true,
+                    /*open_command_line_urls=*/false, created);
+              },
+              label, icon));
+      return true;
+    }
+    if (!id) {
+      return false;
+    }
+    const std::vector<SpaceInfo> all = AllSpaces();
+    auto it = std::ranges::find(all, *id, &SpaceInfo::id);
+    if (it == all.end()) {
+      Fail(reply, "That space is gone.");
+      return true;
+    }
+    if (name == "space_update") {
+      SpaceInfo space = *it;
+      if (dict->Find("name")) {
+        space.name = Trimmed(dict->FindString("name"));
+        if (space.name.empty()) {
+          Fail(reply, "Give the space a name.");
+          return true;
+        }
+      }
+      if (dict->Find("icon")) {
+        space.icon = Icon(dict->FindString("icon"));
+      }
+      UpdateSpace(space);
+    } else if (name == "space_remove") {
+      if (!RemoveSpace(*id)) {
+        Fail(reply, "Its data needs one space. Delete the data instead.");
+      }
+    } else if (name == "space_move") {
+      const std::optional<int> index = dict->FindInt("index");
+      if (!index || *index < 0) {
+        return false;
+      }
+      MoveSpace(*id, static_cast<size_t>(*index));
     } else {
       return false;
     }

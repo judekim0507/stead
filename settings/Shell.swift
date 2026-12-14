@@ -10,7 +10,8 @@ enum Page: String, CaseIterable, Identifiable {
     case general, appearance, search, privacy, history, bookmarks, downloads, sites, passwords, autofill, extensions, system, about
     /// Reached from About, not the sidebar.
     case experiments
-    /// One profile's own settings, from the sidebar's Profiles.
+    /// One space: its name and icon, and the settings of the data it uses
+    /// (its profile's), from the sidebar's Spaces.
     case profile
 
     var id: String { rawValue }
@@ -31,7 +32,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .system: "System"
         case .about: "About Stead"
         case .experiments: "Experiments"
-        case .profile: "Profile"
+        case .profile: "Space"
         }
     }
 
@@ -71,7 +72,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .system: "cpu"
         case .about: "info"
         case .experiments: "flask.fill"
-        case .profile: "person.crop.circle.fill"
+        case .profile: "square.on.square"
         }
     }
 
@@ -123,8 +124,9 @@ enum Page: String, CaseIterable, Identifiable {
         case .about: ["version", "chromium", "licenses", "update"]
         case .experiments: ["flags", "chrome flags", "about flags", "experimental", "features", "labs"]
         case .profile:
-            ["profile", "profiles", "picture", "avatar", "rename", "add profile", "delete profile",
-             "switch profile", "import", "other browsers"]
+            ["space", "spaces", "new space", "rename space", "icon", "emoji", "delete space",
+             "share data", "profile", "profiles", "add profile", "delete profile", "import",
+             "other browsers"]
         }
     }
 
@@ -134,7 +136,7 @@ enum Page: String, CaseIterable, Identifiable {
             || keywords.contains { $0.contains(query) }
     }
 
-    /// The pages for every profile; the sidebar lists the profiles between.
+    /// The pages for every space; the sidebar lists the spaces between.
     static let browserWide: [Page] = [.general, .appearance, .search, .system]
     static let closing: [Page] = [.about]
 }
@@ -199,7 +201,7 @@ struct SettingsView: View {
             store.find = nil
         }
         .onChange(of: store.place, initial: true) { _, place in
-            let name = store.shownProfile?.name ?? ""
+            let name = store.shownSpace?.name ?? ""
             SettingsWindow.shared.retitle(place.page == .profile && !name.isEmpty ? name : place.page.title)
         }
     }
@@ -236,7 +238,7 @@ private struct Sidebar: View {
                 VStack(alignment: .leading, spacing: 2) {
                     let found = Set(results.map(\.entry.page))
                     pages(Page.browserWide.filter { !isSearching || found.contains($0) })
-                    profiles(found: found)
+                    spaces(found: found)
                     let closing = Page.closing.filter { !isSearching || found.contains($0) }
                     if !closing.isEmpty {
                         SidebarHeader("Stead")
@@ -254,7 +256,7 @@ private struct Sidebar: View {
             }
         }
         .background(VisualEffect(material: .sidebar).ignoresSafeArea())
-        .sheet(isPresented: $adding) { RenameProfile(shown: $adding, adding: true) }
+        .sheet(isPresented: $adding) { SpaceSheet(shown: $adding) }
     }
 
     @ViewBuilder private func pages(_ shown: [Page]) -> some View {
@@ -266,26 +268,40 @@ private struct Sidebar: View {
         }
     }
 
-    /// Every profile, each opening its own page; searching keeps the one on
+    /// Every space, each opening its own page. Spaces that share data sit
+    /// together, a little apart from the rest. Searching keeps the one on
     /// show when its pages have results.
-    @ViewBuilder private func profiles(found: Set<Page>) -> some View {
-        let shownPath = store.shownProfile?.path
+    @ViewBuilder private func spaces(found: Set<Page>) -> some View {
+        let shown = store.shownSpace
         let list = isSearching
-            ? store.state.profiles.filter { $0.path == shownPath && found.contains { $0.perProfile } }
-            : store.state.profiles
+            ? store.state.spaces.filter { $0.id == shown?.id && found.contains { $0.perProfile } }
+            : store.state.spaces
         if !list.isEmpty || !isSearching {
-            SidebarHeader("Profiles")
-            ForEach(list) { item in
-                SidebarRow(
-                    selected: !isSearching && store.page.perProfile && item.path == shownPath,
-                    action: {
-                        store.showProfile(item.path)
-                        if !query.isEmpty { query = "" }
+            SidebarHeader("Spaces")
+            ForEach(Array(Self.grouped(list).enumerated()), id: \.offset) { index, group in
+                if index > 0 {
+                    Color.clear.frame(height: 6)
+                }
+                ForEach(group) { item in
+                    SidebarRow(
+                        selected: !isSearching && store.page.perProfile && item.id == shown?.id,
+                        action: {
+                            store.showSpace(item)
+                            if !query.isEmpty { query = "" }
+                        }
+                    ) {
+                        SpaceGlyph(space: item, size: 20)
+                        Text(item.name.isEmpty ? "Space" : item.name)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if group.count > 1 {
+                            // Shares its data with the spaces beside it.
+                            Image(systemName: "link")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .help("Shares history, passwords and extensions with \(Self.names(group.filter { $0.id != item.id }))")
+                        }
                     }
-                ) {
-                    ProfileAvatar(name: item.name, png: item.avatarPng, size: 20)
-                    Text(item.name.isEmpty ? "Profile" : item.name)
-                        .lineLimit(1)
                 }
             }
             if !isSearching {
@@ -294,11 +310,28 @@ private struct Sidebar: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 20, height: 20)
-                    Text("Add Profile…")
+                    Text("New Space…")
                         .foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    /// Spaces by the data they use, each group where its first space is.
+    static func grouped(_ spaces: [Snapshot.SpaceItem]) -> [[Snapshot.SpaceItem]] {
+        var groups: [[Snapshot.SpaceItem]] = []
+        for space in spaces {
+            if let at = groups.firstIndex(where: { $0.first?.profile == space.profile }) {
+                groups[at].append(space)
+            } else {
+                groups.append([space])
+            }
+        }
+        return groups
+    }
+
+    static func names(_ spaces: [Snapshot.SpaceItem]) -> String {
+        ListFormatter.localizedString(byJoining: spaces.map(\.name))
     }
 
     private func pick(_ item: Page) {
@@ -600,20 +633,20 @@ private struct Detail: View {
         .background(RevealSeeker(reveal: store.reveal))
         .titleBar {
             HStack(spacing: 8) {
-                let profile = store.shownProfile
+                let space = store.shownSpace
                 if store.page == .profile {
-                    ProfileAvatar(name: profile?.name ?? "", png: profile?.avatarPng ?? "", size: 24)
-                    Text(profile.map { $0.name.isEmpty ? "Profile" : $0.name } ?? "Profile")
+                    if let space { SpaceGlyph(space: space, size: 24) }
+                    Text(space.map { $0.name.isEmpty ? "Space" : $0.name } ?? "Space")
                         .font(.system(size: 15, weight: .bold))
                         .lineLimit(1)
                 } else {
-                    if store.page.perProfile, let profile {
-                        // Up to the profile these settings belong to.
-                        Crumb(help: "\(profile.name)’s settings") {
+                    if store.page.perProfile, let space {
+                        // Up to the space these settings belong to.
+                        Crumb(help: "\(space.name)’s settings") {
                             store.page = .profile
                             store.site = nil
                         } label: {
-                            ProfileAvatar(name: profile.name, png: profile.avatarPng, size: 24)
+                            SpaceGlyph(space: space, size: 24)
                         }
                         Chevron()
                     }

@@ -116,7 +116,6 @@ extension SettingEntry {
 
     private static let pages: [SettingEntry] = [
         // General
-        e(.general, "Profiles", "Each has its own history, passwords and extensions.", ["add profile", "switch profile", "delete profile", "people", "accounts", "users"]),
         e(.general, "Default browser", "Open links from other apps in Stead.", section: "Default Browser", ["make default", "default browser", "set as default"]),
         e(.general, "Open with", "What Stead shows when it launches.", section: "On Launch", ["startup", "on start", "restore tabs", "continue where you left off", "reopen", "home page", "homepage", "launch"]),
         e(.general, "Save files to", "Where downloads go.", section: "Downloads", ["download folder", "download location", "downloads"]),
@@ -124,8 +123,12 @@ extension SettingEntry {
         e(.general, "Some file types open automatically", section: "Downloads", ["auto open", "open after download"]),
         e(.general, "Languages", "The languages pages are offered in.", section: "Languages", ["language", "accept languages", "translate", "locale"]),
         e(.general, "Check spelling while typing", section: "Languages", ["spellcheck", "spell check", "spelling", "autocorrect", "dictionary"]),
-        e(.general, "Bring over bookmarks and history", "From Chrome, Arc, Safari and other browsers.", section: "Import", ["import", "migrate", "transfer", "switch from chrome", "other browsers"]),
         e(.general, "Ask before quitting with ⌘Q", section: "Quitting", ["quit", "warn before quitting", "cmd q", "command q", "confirm quit"]),
+
+        // A space
+        e(.profile, "Spaces", "Each keeps its own tabs, and shares data with other spaces or keeps its own.", ["new space", "add space", "rename space", "space icon", "emoji", "delete space", "share data", "profiles", "add profile", "switch profile", "delete profile", "people", "accounts", "users"]),
+        e(.profile, "Import browsing data", "Bookmarks, history and passwords from Chrome, Arc, Safari and other browsers.", ["import", "migrate", "transfer", "switch from chrome", "other browsers", "bring over bookmarks"]),
+        e(.profile, "Open in a new window", ["new window", "open space"]),
 
         // Appearance
         e(.appearance, "Look", "For new tabs, and sites that have both a light and a dark design.", section: "Pages", ["dark mode", "light mode", "theme", "color scheme", "appearance", "night"]),

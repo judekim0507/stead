@@ -50,6 +50,11 @@ var state: [String: Any] = [
     "profiles": [["path": "/p/Default", "name": "Personal", "avatar_png": "", "current": true],
                  ["path": "/p/Profile 1", "name": "Work", "avatar_png": "", "current": false],
                  ["path": "/p/Profile 2", "name": "School", "avatar_png": "", "current": false]],
+    "spaces": [["id": "a", "name": "Personal", "icon": "🏠", "profile": "/p/Default"],
+               ["id": "b", "name": "Work", "icon": "💼", "profile": "/p/Profile 1"],
+               ["id": "c", "name": "Reading", "icon": "📚", "profile": "/p/Default"],
+               ["id": "d", "name": "Clients", "icon": "", "profile": "/p/Profile 1"],
+               ["id": "e", "name": "School", "icon": "🎓", "profile": "/p/Profile 2"]],
     "version": "159.0.7728.51",
     "default_browser": "no",
     "startup": "restore",
@@ -99,6 +104,26 @@ let action: Action = { _, message in
         let text2 = String(data: try! JSONSerialization.data(withJSONObject: reply), encoding: .utf8)!
         DispatchQueue.main.async { text2.withCString { event($0) } }
         return
+    }
+    if let command = object["command"] as? String, command.hasPrefix("space_"),
+       let value = object["value"] as? [String: Any] {
+        var list = state["spaces"] as! [[String: Any]]
+        switch command {
+        case "space_update":
+            if let i = list.firstIndex(where: { $0["id"] as? String == value["id"] as? String }) {
+                if let name = value["name"] { list[i]["name"] = name }
+                if let icon = value["icon"] { list[i]["icon"] = icon }
+            }
+        case "space_add":
+            let share = value["share"] as? String ?? ""
+            list.append(["id": UUID().uuidString.lowercased(), "name": value["name"] ?? "",
+                         "icon": value["icon"] ?? "", "profile": share.isEmpty ? "/p/New" : share])
+        case "space_remove":
+            list.removeAll { $0["id"] as? String == value["id"] as? String }
+        default: break
+        }
+        state["spaces"] = list
+        DispatchQueue.main.async { json().withCString { update($0) } }
     }
     // Requests wait for their reply before the call returns.
     if let id = object["id"] as? Int {

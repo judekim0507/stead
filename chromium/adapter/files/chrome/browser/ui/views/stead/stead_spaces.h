@@ -45,6 +45,9 @@ std::vector<SpaceInfo> AllSpaces();
 // "Personal" for the very first, else named after the profile.
 std::vector<SpaceInfo> SpacesFor(Profile* profile);
 
+// Gives the profile `key` a first space named `name`, unless it has one.
+void EnsureSpaceFor(const std::string& key, const std::string& name);
+
 // Ids are short and plain: [0-9a-z-], at most 64 characters.
 bool IsValidSpaceId(std::string_view id);
 std::string NewSpaceId();

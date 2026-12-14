@@ -135,6 +135,20 @@ std::vector<SpaceInfo> SpacesFor(Profile* profile) {
   return mine;
 }
 
+void EnsureSpaceFor(const std::string& key, const std::string& name) {
+  std::vector<SpaceInfo> all = AllSpaces();
+  if (key.empty() || !LocalState() ||
+      std::ranges::any_of(all, [&](const SpaceInfo& space) {
+        return space.profile == key;
+      })) {
+    return;
+  }
+  all.push_back({.id = NewSpaceId(),
+                 .name = name.empty() ? NextSpaceName() : name,
+                 .profile = key});
+  Store(all);
+}
+
 bool IsValidSpaceId(std::string_view id) {
   return !id.empty() && id.size() <= 64 &&
          std::ranges::all_of(id, [](char c) {

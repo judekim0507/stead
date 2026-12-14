@@ -98,6 +98,14 @@ struct Snapshot: Codable {
         var current: Bool
         var id: String { path }
     }
+    /// A space, in the sidebar's order; `profile` is the path of the
+    /// profile whose data it uses, which spaces on it share.
+    struct SpaceItem: Codable, Identifiable, Equatable {
+        var id: String
+        var name: String
+        var icon: String
+        var profile: String
+    }
     struct Engine: Codable, Identifiable, Hashable {
         var id: String
         var name: String
@@ -265,6 +273,7 @@ struct Snapshot: Codable {
     var downloads: [Download] = []
     var downloadBubble = true
     var profiles: [ProfileItem] = []
+    var spaces: [SpaceItem] = []
     var flagsRelaunch = false
     var memorySaver = false
     var memorySaverLevel = 1
@@ -396,9 +405,33 @@ final class Store: ObservableObject {
         var page: Page
         var site: String?
         var profile: String?
+        var space: String?
     }
     var place: Place {
-        Place(page: page, site: site, profile: page.perProfile ? viewing ?? shownProfile?.path : nil)
+        Place(
+            page: page, site: site,
+            profile: page.perProfile ? viewing ?? shownProfile?.path : nil,
+            space: page.perProfile ? shownSpace?.id : nil)
+    }
+    /// The space whose page was opened, of those on the shown profile.
+    @Published var viewingSpace: String?
+
+    /// The space on show: the one opened, else the profile's first.
+    var shownSpace: Snapshot.SpaceItem? {
+        let path = viewing ?? shownProfile?.path
+        let mine = state.spaces.filter { $0.profile == path }
+        return mine.first { $0.id == viewingSpace } ?? mine.first
+    }
+
+    /// The other spaces sharing `space`'s data.
+    func sharing(_ space: Snapshot.SpaceItem) -> [Snapshot.SpaceItem] {
+        state.spaces.filter { $0.profile == space.profile && $0.id != space.id }
+    }
+
+    /// Opens a space's page, with its data's settings.
+    func showSpace(_ space: Snapshot.SpaceItem) {
+        if viewingSpace != space.id { viewingSpace = space.id }
+        showProfile(space.profile)
     }
     /// The profile asked for, which Chromium may still be loading.
     @Published var viewing: String?
@@ -452,6 +485,7 @@ final class Store: ObservableObject {
             viewing = profile
             command("profile_view", profile)
         }
+        if let space = target.space { viewingSpace = space }
         page = target.page
         site = target.site
     }
