@@ -1,0 +1,58 @@
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -260,6 +260,7 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_sidebar_host.h"
+ #include "chrome/browser/web_applications/extensions/launch.h"
+ #endif
+ 
+@@ -1547,12 +1548,23 @@
+ void SelectNextTab(BrowserWindowInterface* browser,
+                    TabStripUserGestureDetails gesture_detail) {
+   base::RecordAction(UserMetricsAction("SelectNextTab"));
++#if BUILDFLAG(IS_MAC)
++  // Stead: only the tabs the sidebar shows, its space's, wrapping.
++  if (stead::SteadSidebarHost::SelectAdjacentTab(browser, 1)) {
++    return;
++  }
++#endif
+   browser->GetTabStripModel()->SelectNextTab(gesture_detail);
+ }
+ 
+ void SelectPreviousTab(BrowserWindowInterface* browser,
+                        TabStripUserGestureDetails gesture_detail) {
+   base::RecordAction(UserMetricsAction("SelectPrevTab"));
++#if BUILDFLAG(IS_MAC)
++  if (stead::SteadSidebarHost::SelectAdjacentTab(browser, -1)) {
++    return;
++  }
++#endif
+   browser->GetTabStripModel()->SelectPreviousTab(gesture_detail);
+ }
+ 
+@@ -1581,6 +1593,11 @@
+ void SelectNumberedTab(BrowserWindowInterface* browser,
+                        int index,
+                        TabStripUserGestureDetails gesture_detail) {
++#if BUILDFLAG(IS_MAC)
++  if (stead::SteadSidebarHost::SelectNumberedTab(browser, index)) {
++    return;
++  }
++#endif
+   TabStripModel* model = browser->GetTabStripModel();
+   std::optional<tab_groups::TabGroupId> focused_group =
+       model->GetFocusedGroup();
+@@ -1601,6 +1618,11 @@
+ 
+ void SelectLastTab(BrowserWindowInterface* browser,
+                    TabStripUserGestureDetails gesture_detail) {
++#if BUILDFLAG(IS_MAC)
++  if (stead::SteadSidebarHost::SelectNumberedTab(browser, -1)) {
++    return;
++  }
++#endif
+   TabStripModel* model = browser->GetTabStripModel();
+   std::optional<tab_groups::TabGroupId> focused_group =
+       model->GetFocusedGroup();

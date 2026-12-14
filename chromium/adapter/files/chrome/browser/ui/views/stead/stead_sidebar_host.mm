@@ -2699,6 +2699,85 @@ void SteadSidebarHost::ReplaceNewTabPage(content::WebContents* contents) {
           weak_factory_.GetWeakPtr(), contents->GetWeakPtr()));
 }
 
+std::vector<int> SteadSidebarHost::ShownTabs() const {
+  std::vector<int> shown;
+  TabStripModel* const model = browser_->GetTabStripModel();
+  if (!model) {
+    return shown;
+  }
+  // As the sidebar lists them: this data's pinned tiles, then the space's
+  // tabs, each in strip order; never the hidden blank tab.
+  const Profile* const profile = CurrentProfile();
+  for (int pinned_pass = 1; pinned_pass >= 0; --pinned_pass) {
+    for (int i = 0; i < model->count(); ++i) {
+      content::WebContents* const contents = model->GetWebContentsAt(i);
+      if (!contents || IsEmptyTab(contents) ||
+          model->IsTabPinned(i) != static_cast<bool>(pinned_pass)) {
+        continue;
+      }
+      if (pinned_pass ? contents->GetBrowserContext() == profile
+                      : SpaceOf(contents) == space_) {
+        shown.push_back(i);
+      }
+    }
+  }
+  return shown;
+}
+
+// static
+SteadSidebarHost* SteadSidebarHost::For(
+    const BrowserWindowInterface* browser) {
+  for (SteadSidebarHost* host : Hosts()) {
+    if (host->browser_ == browser && host->shell_id_ && host->active_) {
+      return host;
+    }
+  }
+  return nullptr;
+}
+
+// static
+bool SteadSidebarHost::SelectAdjacentTab(BrowserWindowInterface* browser,
+                                         int delta) {
+  SteadSidebarHost* const host = For(browser);
+  if (!host) {
+    return false;
+  }
+  const std::vector<int> shown = host->ShownTabs();
+  TabStripModel* const model = browser->GetTabStripModel();
+  if (shown.empty() || !model) {
+    return true;
+  }
+  const int count = static_cast<int>(shown.size());
+  const auto at = std::ranges::find(shown, model->active_index());
+  const int next =
+      at == shown.end()
+          ? (delta > 0 ? 0 : count - 1)
+          : ((static_cast<int>(at - shown.begin()) + delta) % count + count) %
+                count;
+  model->ActivateTabAt(shown[static_cast<size_t>(next)]);
+  return true;
+}
+
+// static
+bool SteadSidebarHost::SelectNumberedTab(BrowserWindowInterface* browser,
+                                         int number) {
+  SteadSidebarHost* const host = For(browser);
+  if (!host) {
+    return false;
+  }
+  const std::vector<int> shown = host->ShownTabs();
+  TabStripModel* const model = browser->GetTabStripModel();
+  if (shown.empty() || !model) {
+    return true;
+  }
+  if (number < 0) {
+    model->ActivateTabAt(shown.back());
+  } else if (number < static_cast<int>(shown.size())) {
+    model->ActivateTabAt(shown[static_cast<size_t>(number)]);
+  }
+  return true;
+}
+
 int SteadSidebarHost::NearestInSpace(int index, int skip) const {
   TabStripModel* const model = browser_->GetTabStripModel();
   if (!model) {

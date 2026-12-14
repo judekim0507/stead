@@ -133,6 +133,14 @@ class SteadSidebarHost : public TabStripModelObserver,
   // Settings operates on the front regular window, even while its own
   // native window has focus.
   static bool OpenSpace(const std::string& id, bool new_tab);
+
+  // Chromium's tab-switching commands (Control-Tab, Command-Option-arrows,
+  // Command-1 to 9) for `browser`'s window, kept to the tabs its sidebar
+  // shows, in that order, wrapping: the strip also holds other spaces' tabs
+  // and a hidden blank one. `number` counts from 0; -1 is the last. False
+  // when the window has no sidebar, for Chromium's own handling.
+  static bool SelectAdjacentTab(BrowserWindowInterface* browser, int delta);
+  static bool SelectNumberedTab(BrowserWindowInterface* browser, int number);
   static bool OpenInProfile(Profile* profile, const GURL& url);
   static bool OwnsWindow(const base::FilePath& path);
   static bool LeaveProfile(const base::FilePath& path);
@@ -201,6 +209,9 @@ class SteadSidebarHost : public TabStripModelObserver,
   // The index of the unpinned tab of the shown space nearest `index`, other
   // than `skip`; or kNoTab.
   int NearestInSpace(int index, int skip) const;
+  // Strip indices of the tabs the sidebar shows, in its order.
+  std::vector<int> ShownTabs() const;
+  static SteadSidebarHost* For(const BrowserWindowInterface* browser);
 
   // Spaces, from the shell's + and a dot's right click, at `x, y` in the
   // shell's points: a popover naming a new space, with its color and whether
