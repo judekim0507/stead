@@ -503,7 +503,7 @@ impl MetalRenderer {
         let layer = new_window_layer(transparent);
         layer.set_device(&shared.device);
         layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
-        layer.set_maximum_drawable_count(2);
+        layer.set_maximum_drawable_count(3);
         // Allow texture reading for visual tests (captures screenshots without ScreenCaptureKit)
         #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
         layer.set_framebuffer_only(false);
@@ -598,16 +598,18 @@ impl MetalRenderer {
     }
 
     pub fn release_idle_resources(&mut self) {
-        self.command_queue = None;
-        self.path_intermediate_texture = None;
-        self.path_intermediate_msaa_texture = None;
-        self.scene_color_texture = None;
-        self.backdrop_snapshot_texture = None;
-        self.blur_ping_texture = None;
-        self.blur_pong_texture = None;
-        self.group_textures.clear();
-        self.intermediate_texture_size = None;
-        self.instance_buffer_pool.lock().purge();
+        objc2::rc::autoreleasepool(|_| {
+            self.command_queue = None;
+            self.path_intermediate_texture = None;
+            self.path_intermediate_msaa_texture = None;
+            self.scene_color_texture = None;
+            self.backdrop_snapshot_texture = None;
+            self.blur_ping_texture = None;
+            self.blur_pong_texture = None;
+            self.group_textures.clear();
+            self.intermediate_texture_size = None;
+            self.instance_buffer_pool.lock().purge();
+        });
     }
 
     pub fn layer(&self) -> Option<&metal::MetalLayerRef> {
@@ -739,49 +741,51 @@ impl MetalRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
-        let layer = match &self.layer {
-            Some(l) => l.clone(),
-            None => {
-                log::error!(
-                    "draw() called on headless renderer - use render_scene_to_image() instead"
-                );
-                return;
-            }
-        };
-        let viewport_size = layer.drawable_size();
-        let viewport_size: Size<DevicePixels> = size(
-            (viewport_size.width.ceil() as i32).into(),
-            (viewport_size.height.ceil() as i32).into(),
-        );
-        let drawable = if let Some(drawable) = layer.next_drawable() {
-            drawable
-        } else {
-            log::error!(
-                "failed to retrieve next drawable, drawable size: {:?}",
-                viewport_size
-            );
-            return;
-        };
-
-        let mut instance_buffer = self.acquire_instance_buffer(scene);
-        let command_buffer =
-            match self.draw_primitives(scene, &mut instance_buffer, drawable, viewport_size) {
-                Ok(command_buffer) => command_buffer,
-                Err(error) => {
-                    log::error!("failed to render pre-sized scene: {error}");
+        objc2::rc::autoreleasepool(|_| {
+            let layer = match &self.layer {
+                Some(l) => l.clone(),
+                None => {
+                    log::error!(
+                        "draw() called on headless renderer - use render_scene_to_image() instead"
+                    );
                     return;
                 }
             };
-        self.release_instance_buffer_when_complete(&command_buffer, instance_buffer);
+            let viewport_size = layer.drawable_size();
+            let viewport_size: Size<DevicePixels> = size(
+                (viewport_size.width.ceil() as i32).into(),
+                (viewport_size.height.ceil() as i32).into(),
+            );
+            let drawable = if let Some(drawable) = layer.next_drawable() {
+                drawable
+            } else {
+                log::error!(
+                    "failed to retrieve next drawable, drawable size: {:?}",
+                    viewport_size
+                );
+                return;
+            };
 
-        if self.presents_with_transaction {
-            command_buffer.commit();
-            command_buffer.wait_until_scheduled();
-            drawable.present();
-        } else {
-            command_buffer.present_drawable(drawable);
-            command_buffer.commit();
-        }
+            let mut instance_buffer = self.acquire_instance_buffer(scene);
+            let command_buffer =
+                match self.draw_primitives(scene, &mut instance_buffer, drawable, viewport_size) {
+                    Ok(command_buffer) => command_buffer,
+                    Err(error) => {
+                        log::error!("failed to render pre-sized scene: {error}");
+                        return;
+                    }
+                };
+            self.release_instance_buffer_when_complete(&command_buffer, instance_buffer);
+
+            if self.presents_with_transaction {
+                command_buffer.commit();
+                command_buffer.wait_until_scheduled();
+                drawable.present();
+            } else {
+                command_buffer.present_drawable(drawable);
+                command_buffer.commit();
+            }
+        });
     }
 
     /// Renders the scene to a texture and returns the pixel data as an RGBA image.

@@ -56,10 +56,17 @@ use dispatch2::{
     _dispatch_source_type_data_add, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource,
 };
 use gpui_util::ResultExt;
+use objc2::{
+    Encode, Encoding, class, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel},
+    sel,
+};
+use objc2_foundation::{NSInteger, NSRunLoop, NSRunLoopCommonModes};
 use std::{
     collections::{BTreeMap, btree_map},
-    ffi::c_void,
-    sync::{Mutex, MutexGuard, PoisonError},
+    ffi::{CString, c_void},
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry::new());
@@ -224,10 +231,163 @@ fn unsubscribe(display_id: CGDirectDisplayID, subscriber_id: SubscriberId) {
     }
 }
 
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct CAFrameRateRange {
+    minimum: f32,
+    maximum: f32,
+    preferred: f32,
+}
+
+unsafe impl Encode for CAFrameRateRange {
+    const ENCODING: Encoding = Encoding::Struct(
+        "CAFrameRateRange",
+        &[f32::ENCODING, f32::ENCODING, f32::ENCODING],
+    );
+}
+
+const TARGET_DATA_IVAR: &str = "gpui_data";
+const TARGET_CALLBACK_IVAR: &str = "gpui_callback";
+
+fn display_link_target_class() -> &'static AnyClass {
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    CLASS.get_or_init(|| unsafe {
+        let mut decl = ClassBuilder::new(
+            CString::new("GPUIDisplayLinkTarget").unwrap().as_c_str(),
+            class!(NSObject),
+        )
+        .unwrap();
+        decl.add_ivar::<*mut c_void>(CString::new(TARGET_DATA_IVAR).unwrap().as_c_str());
+        decl.add_ivar::<*mut c_void>(CString::new(TARGET_CALLBACK_IVAR).unwrap().as_c_str());
+        decl.add_method(
+            sel!(tick:),
+            display_link_target_tick as unsafe extern "C" fn(_, _, _),
+        );
+        decl.register()
+    })
+}
+
+unsafe extern "C" fn display_link_target_tick(
+    this: &AnyObject,
+    _sel: Sel,
+    _link: *mut AnyObject,
+) {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let data_ivar = this.class().instance_variable(c"gpui_data").unwrap();
+        let cb_ivar = this.class().instance_variable(c"gpui_callback").unwrap();
+        let data: *mut c_void = *data_ivar.load_ptr::<*mut c_void>(this);
+        let cb_ptr: *mut c_void = *cb_ivar.load_ptr::<*mut c_void>(this);
+        if !cb_ptr.is_null() {
+            let callback: extern "C" fn(*mut c_void) = std::mem::transmute(cb_ptr);
+            callback(data);
+        }
+    });
+}
+
+struct CaDisplayLink {
+    link: Retained<AnyObject>,
+    _target: Retained<AnyObject>,
+    display_id: CGDirectDisplayID,
+    running: bool,
+}
+
+impl CaDisplayLink {
+    unsafe fn new(
+        view: *mut c_void,
+        data: *mut c_void,
+        callback: extern "C" fn(*mut c_void),
+        display_id: CGDirectDisplayID,
+    ) -> Option<Self> {
+        if view.is_null() {
+            return None;
+        }
+        unsafe {
+            let ns_view = view as *mut AnyObject;
+            let responds: Bool = msg_send![
+                ns_view,
+                respondsToSelector: sel!(displayLinkWithTarget:selector:)
+            ];
+            if !responds.as_bool() {
+                return None;
+            }
+            let target_cls = display_link_target_class();
+            let raw_target: *mut AnyObject = msg_send![target_cls, new];
+            let target = Retained::from_raw(raw_target)?;
+            let data_ivar = target_cls
+                .instance_variable(CString::new(TARGET_DATA_IVAR).unwrap().as_c_str())
+                .unwrap();
+            let cb_ivar = target_cls
+                .instance_variable(CString::new(TARGET_CALLBACK_IVAR).unwrap().as_c_str())
+                .unwrap();
+            *data_ivar.load_ptr::<*mut c_void>(&*target) = data;
+            *cb_ivar.load_ptr::<*mut c_void>(&*target) = callback as *mut c_void;
+
+            let raw_link: *mut AnyObject = msg_send![
+                ns_view,
+                displayLinkWithTarget: &*target,
+                selector: sel!(tick:)
+            ];
+            let link = Retained::retain(raw_link)?;
+
+            let window: *mut AnyObject = msg_send![ns_view, window];
+            let screen: *mut AnyObject = if !window.is_null() {
+                msg_send![window, screen]
+            } else {
+                std::ptr::null_mut()
+            };
+            let max_fps_int: NSInteger = if !screen.is_null() {
+                msg_send![screen, maximumFramesPerSecond]
+            } else {
+                120
+            };
+            let max_fps = (max_fps_int.max(60)) as f32;
+            let range = CAFrameRateRange {
+                minimum: max_fps,
+                maximum: max_fps,
+                preferred: max_fps,
+            };
+            let _: () = msg_send![&*link, setPreferredFrameRateRange: range];
+            let run_loop = NSRunLoop::mainRunLoop();
+            let _: () = msg_send![&*link, addToRunLoop: &*run_loop, forMode: NSRunLoopCommonModes];
+
+            Some(Self {
+                link,
+                _target: target,
+                display_id,
+                running: true,
+            })
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.running = !paused;
+        unsafe {
+            let _: () = msg_send![&*self.link, setPaused: Bool::new(paused)];
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.running = false;
+        unsafe {
+            let _: () = msg_send![&*self.link, invalidate];
+        }
+    }
+}
+
+impl Drop for CaDisplayLink {
+    fn drop(&mut self) {
+        self.invalidate();
+    }
+}
+
 /// A per-window source of frame requests, paced by the display the window is
-/// on. The wrapped dispatch source coalesces vsync ticks from the display's
-/// io thread and invokes `callback(data)` on the main queue.
+/// on. Uses native `CADisplayLink` with high-refresh `CAFrameRateRange` on
+/// macOS 14+ (for locked 120 Hz ProMotion pacing and zero thread hops) and
+/// falls back to a shared `CVDisplayLink` on older macOS.
 pub struct WindowFrameSource {
+    data: *mut c_void,
+    callback: extern "C" fn(*mut c_void),
+    ca_link: Option<CaDisplayLink>,
     frame_requests: DispatchRetained<DispatchSource>,
     registration: Option<(CGDirectDisplayID, SubscriberId)>,
 }
@@ -249,16 +409,25 @@ impl WindowFrameSource {
             frame_requests
         };
         Self {
+            data,
+            callback,
+            ca_link: None,
             frame_requests,
             registration: None,
         }
     }
 
     pub fn is_running(&self) -> bool {
+        if let Some(ca) = &self.ca_link {
+            return ca.running;
+        }
         self.registration.is_some()
     }
 
     pub fn running_display(&self) -> Option<CGDirectDisplayID> {
+        if let Some(ca) = &self.ca_link {
+            return ca.running.then_some(ca.display_id);
+        }
         self.registration.map(|(display_id, _)| display_id)
     }
 
@@ -266,13 +435,31 @@ impl WindowFrameSource {
         if self.running_display() == Some(display_id) {
             return Ok(());
         }
+        if let Some(ca) = &mut self.ca_link {
+            if ca.display_id == display_id {
+                ca.set_paused(false);
+                return Ok(());
+            }
+            self.ca_link = None;
+        }
         self.stop();
+        if let Some(ca) = unsafe {
+            CaDisplayLink::new(self.data, self.data, self.callback, display_id)
+        } {
+            self.ca_link = Some(ca);
+            return Ok(());
+        }
         let subscriber_id = subscribe(display_id, self.frame_requests.clone())?;
         self.registration = Some((display_id, subscriber_id));
         Ok(())
     }
 
     pub fn stop(&mut self) {
+        if let Some(ca) = &mut self.ca_link {
+            if ca.running {
+                ca.set_paused(true);
+            }
+        }
         if let Some((display_id, subscriber_id)) = self.registration.take() {
             unsubscribe(display_id, subscriber_id);
         }
@@ -281,6 +468,7 @@ impl WindowFrameSource {
 
 impl Drop for WindowFrameSource {
     fn drop(&mut self) {
+        self.ca_link = None;
         self.stop();
         // Unsubscribing makes this source unreachable from the output
         // callback, so unlike before (ZED-7XR) it is safe to actually release

@@ -831,6 +831,7 @@ struct MacWindowState {
     view_hosted: bool,
     accepts_host_focus: bool,
     frame_pending: bool,
+    idle_frame_ticks: u8,
     last_draw_at: Instant,
     idle_purge_armed: bool,
     drawable_size_changed: bool,
@@ -1419,6 +1420,7 @@ impl MacWindow {
                 view_hosted: container.is_some(),
                 accepts_host_focus: focus,
                 frame_pending: false,
+                idle_frame_ticks: 0,
                 last_draw_at: Instant::now(),
                 idle_purge_armed: false,
                 drawable_size_changed: false,
@@ -2300,6 +2302,7 @@ impl PlatformWindow for MacWindow {
         Some(Rc::new(move || {
             let Some(state) = state.upgrade() else { return };
             let mut state = state.lock();
+            state.idle_frame_ticks = 0;
             if !state.frame_pending && !state.closed.load(Ordering::Acquire) {
                 state.frame_pending = true;
                 if !state
@@ -2316,32 +2319,50 @@ impl PlatformWindow for MacWindow {
     fn frame_flusher(&self) -> Option<Rc<dyn Fn()>> {
         let state = Arc::downgrade(&self.0);
         Some(Rc::new(move || {
-            let Some(window_state) = state.upgrade() else {
-                return;
-            };
-            let mut lock = window_state.lock();
-            if lock.closed.load(Ordering::Acquire) || !lock.frame_pending {
-                return;
-            }
-            lock.frame_pending = false;
-            if let Some(mut callback) = lock.request_frame_callback.take() {
-                let request = lock.next_frame_request();
-                drop(lock);
-                callback(request);
+            objc2::rc::autoreleasepool(|_| {
+                let Some(window_state) = state.upgrade() else {
+                    return;
+                };
                 let mut lock = window_state.lock();
-                if !lock.closed.load(Ordering::Acquire) {
-                    lock.request_frame_callback = Some(callback);
-                    if lock.hosted {
-                        if lock.frame_pending {
-                            lock.start_display_link();
-                        } else {
-                            lock.stop_display_link();
-                            drop(lock);
-                            arm_idle_purge(&window_state);
+                if lock.closed.load(Ordering::Acquire) || !lock.frame_pending {
+                    return;
+                }
+                let sync_present = lock.drawable_size_changed;
+                lock.drawable_size_changed = false;
+                lock.frame_pending = false;
+                lock.idle_frame_ticks = 0;
+                if sync_present {
+                    lock.renderer.set_presents_with_transaction(true);
+                }
+                if let Some(mut callback) = lock.request_frame_callback.take() {
+                    let request = lock.next_frame_request();
+                    drop(lock);
+                    callback(request);
+                    let mut lock = window_state.lock();
+                    if !lock.closed.load(Ordering::Acquire) {
+                        lock.request_frame_callback = Some(callback);
+                        if sync_present {
+                            lock.renderer.set_presents_with_transaction(false);
+                        }
+                        if lock.hosted {
+                            let visible = unsafe {
+                                lock.native_window
+                                    .occlusionState()
+                                    .contains(NSWindowOcclusionState::Visible)
+                            };
+                            if lock.frame_pending && visible {
+                                lock.start_display_link();
+                            } else {
+                                lock.stop_display_link();
+                                drop(lock);
+                                arm_idle_purge(&window_state);
+                            }
                         }
                     }
+                } else if sync_present {
+                    lock.renderer.set_presents_with_transaction(false);
                 }
-            }
+            });
         }))
     }
 
@@ -3438,12 +3459,37 @@ unsafe extern "C" fn handle_view_event(this: &Objc2Object, _: Sel, native_event:
             _ => {}
         }
 
+        let was_running = lock
+            .frame_source
+            .as_ref()
+            .is_some_and(WindowFrameSource::is_running);
+        let flush_first_frame = lock.hosted
+            && !was_running
+            && matches!(
+                event,
+                PlatformInput::ScrollWheel(_)
+                    | PlatformInput::MouseDown(_)
+                    | PlatformInput::KeyDown(_)
+            );
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
             callback(event);
             let mut lock = window_state.lock();
             if !lock.closed.load(Ordering::Acquire) {
                 lock.event_callback = Some(callback);
+                if flush_first_frame && lock.frame_pending {
+                    lock.frame_pending = false;
+                    lock.idle_frame_ticks = 0;
+                    if let Some(mut frame_cb) = lock.request_frame_callback.take() {
+                        let request = lock.next_frame_request();
+                        drop(lock);
+                        objc2::rc::autoreleasepool(|_| frame_cb(request));
+                        let mut lock = window_state.lock();
+                        if !lock.closed.load(Ordering::Acquire) {
+                            lock.request_frame_callback = Some(frame_cb);
+                        }
+                    }
+                }
             }
         }
     }
@@ -3583,7 +3629,7 @@ fn close_mount(state: &Arc<Mutex<MacWindowState>>) {
 
 unsafe extern "C" fn window_did_change_occlusion_state(this: &Objc2Object, _: Sel, _: ObjcId) {
     let window_state = unsafe { get_window_state(this) };
-    let lock = &mut *window_state.lock();
+    let mut lock = window_state.lock();
     unsafe {
         if lock
             .native_window
@@ -3596,6 +3642,8 @@ unsafe extern "C" fn window_did_change_occlusion_state(this: &Objc2Object, _: Se
             }
         } else {
             lock.stop_display_link();
+            drop(lock);
+            arm_idle_purge(&window_state);
         }
     }
 }
@@ -3898,47 +3946,57 @@ unsafe extern "C" fn set_frame_size(this: &Objc2Object, _: Sel, size: NSSize) {
 }
 
 unsafe extern "C" fn display_layer(this: &Objc2Object, _: Sel, _: ObjcId) {
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.lock();
-    if lock.closed.load(Ordering::Acquire) {
-        return;
-    }
-    if let Some(mut callback) = lock.request_frame_callback.take() {
-        let sync_present = !lock.view_hosted || lock.drawable_size_changed;
-        lock.drawable_size_changed = false;
-        lock.frame_pending = false;
-        if sync_present {
-            lock.renderer.set_presents_with_transaction(true);
-        }
-        if !lock.hosted {
-            lock.stop_display_link();
-        }
-        let request = lock.next_frame_request();
-        drop(lock);
-        callback(request);
-
+    objc2::rc::autoreleasepool(|_| {
+        let window_state = unsafe { get_window_state(this) };
         let mut lock = window_state.lock();
         if lock.closed.load(Ordering::Acquire) {
             return;
         }
-        lock.request_frame_callback = Some(callback);
-        if sync_present {
-            lock.renderer.set_presents_with_transaction(false);
+        if lock.hosted && !lock.drawable_size_changed && !lock.frame_pending {
+            return;
         }
-        if !lock.hosted || lock.frame_pending {
-            lock.start_display_link();
-        } else {
-            lock.stop_display_link();
+        if let Some(mut callback) = lock.request_frame_callback.take() {
+            let sync_present = !lock.view_hosted || lock.drawable_size_changed;
+            lock.drawable_size_changed = false;
+            lock.frame_pending = false;
+            if sync_present {
+                lock.renderer.set_presents_with_transaction(true);
+            }
+            if !lock.hosted {
+                lock.stop_display_link();
+            }
+            let request = lock.next_frame_request();
             drop(lock);
-            arm_idle_purge(&window_state);
+            callback(request);
+
+            let mut lock = window_state.lock();
+            if lock.closed.load(Ordering::Acquire) {
+                return;
+            }
+            lock.request_frame_callback = Some(callback);
+            if sync_present {
+                lock.renderer.set_presents_with_transaction(false);
+            }
+            let visible = unsafe {
+                lock.native_window
+                    .occlusionState()
+                    .contains(NSWindowOcclusionState::Visible)
+            };
+            if !lock.hosted || (lock.frame_pending && visible) {
+                lock.start_display_link();
+            } else {
+                lock.stop_display_link();
+                drop(lock);
+                arm_idle_purge(&window_state);
+            }
         }
-    }
+    });
 }
 
 fn arm_idle_purge(window_state: &Arc<Mutex<MacWindowState>>) {
     #[cfg(not(feature = "wgpu"))]
     {
-        const IDLE_PURGE_DELAY: Duration = Duration::from_millis(1500);
+        const IDLE_PURGE_DELAY: Duration = Duration::from_millis(2500);
         let mut lock = window_state.lock();
         if !lock.hosted || lock.idle_purge_armed || lock.closed.load(Ordering::Acquire) {
             return;
@@ -3956,7 +4014,16 @@ fn arm_idle_purge(window_state: &Arc<Mutex<MacWindowState>>) {
                             return;
                         };
                         let mut lock = window_state.lock();
-                        if lock.closed.load(Ordering::Acquire) || lock.frame_pending {
+                        if lock.closed.load(Ordering::Acquire) {
+                            lock.idle_purge_armed = false;
+                            return;
+                        }
+                        let visible = unsafe {
+                            lock.native_window
+                                .occlusionState()
+                                .contains(NSWindowOcclusionState::Visible)
+                        };
+                        if lock.frame_pending && visible {
                             lock.idle_purge_armed = false;
                             return;
                         }
@@ -3976,14 +4043,27 @@ fn arm_idle_purge(window_state: &Arc<Mutex<MacWindowState>>) {
 }
 
 extern "C" fn step(view: *mut c_void) {
-    unsafe {
+    const HOSTED_IDLE_GRACE_TICKS: u8 = 4;
+    objc2::rc::autoreleasepool(|_| unsafe {
         let view = view as ObjcId;
         let window_state = get_window_state(&*view);
         let mut lock = window_state.lock();
         if lock.closed.load(Ordering::Acquire) {
             return;
         }
+        if lock.hosted && !lock.frame_pending {
+            lock.idle_frame_ticks = lock.idle_frame_ticks.saturating_add(1);
+            if lock.idle_frame_ticks >= HOSTED_IDLE_GRACE_TICKS {
+                lock.idle_frame_ticks = 0;
+                lock.stop_display_link();
+                drop(lock);
+                arm_idle_purge(&window_state);
+            }
+            return;
+        }
         lock.frame_pending = false;
+        lock.drawable_size_changed = false;
+        lock.idle_frame_ticks = 0;
         if let Some(mut callback) = lock.request_frame_callback.take() {
             let request = lock.next_frame_request();
             drop(lock);
@@ -3991,14 +4071,9 @@ extern "C" fn step(view: *mut c_void) {
             let mut lock = window_state.lock();
             if !lock.closed.load(Ordering::Acquire) {
                 lock.request_frame_callback = Some(callback);
-                if lock.hosted && !lock.frame_pending {
-                    lock.stop_display_link();
-                    drop(lock);
-                    arm_idle_purge(&window_state);
-                }
             }
         }
-    }
+    });
 }
 
 unsafe extern "C" fn valid_attributes_for_marked_text(_: &Objc2Object, _: Sel) -> ObjcId {
