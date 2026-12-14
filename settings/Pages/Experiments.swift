@@ -13,6 +13,9 @@ struct ExperimentsPage: View {
     @State private var query = ""
     @State private var applied = ""
     @State private var resetting = false
+    /// How many rows show: building hundreds at once stalls the window.
+    @State private var limit = Self.page
+    private static let page = 40
 
     struct Experiment: Identifiable, Equatable {
         struct Option: Equatable {
@@ -61,7 +64,15 @@ struct ExperimentsPage: View {
                 } else if rest.isEmpty && changed.isEmpty {
                     Text("No experiments match “\(applied)”.").foregroundStyle(.secondary)
                 }
-                ForEach(rest) { ExperimentRow(experiment: $0, changed: reload) }
+                ForEach(rest.prefix(limit)) { ExperimentRow(experiment: $0, changed: reload) }
+                if rest.count > limit {
+                    HStack {
+                        Text("\(rest.count - limit) more")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Show More") { limit += Self.page * 2 }
+                    }
+                }
             } header: {
                 Header(applied.isEmpty ? "All Experiments" : "Results")
             } }
@@ -69,7 +80,10 @@ struct ExperimentsPage: View {
         // Filtering hundreds of rows on every keystroke makes typing lag.
         .task(id: query) {
             if !query.isEmpty { try? await Task.sleep(for: .milliseconds(120)) }
-            if !Task.isCancelled { applied = query }
+            if !Task.isCancelled {
+                applied = query
+                limit = Self.page
+            }
         }
         .onAppear {
             reload()

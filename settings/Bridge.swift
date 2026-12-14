@@ -558,10 +558,21 @@ final class Store: ObservableObject {
         return object
     }()
 
+    /// The last snapshot as sent: an unchanged one is skipped, so nothing
+    /// redraws when a request changed nothing.
+    private var lastSnapshot = Data()
+
     func load(_ json: UnsafePointer<CChar>?) {
-        guard let json,
-              let incoming = try? JSONSerialization.jsonObject(
-                  with: Data(String(cString: json).utf8)) as? [String: Any]
+        guard let json else { return }
+        let started = Date()
+        let bytes = Data(bytes: json, count: strlen(json))
+        if bytes == lastSnapshot, loaded { return }
+        lastSnapshot = bytes
+        defer {
+            let took = Date().timeIntervalSince(started) * 1000
+            if took > 4 { NSLog("Stead settings: snapshot of %d bytes took %.1f ms", bytes.count, took) }
+        }
+        guard let incoming = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
         else { return }
         let merged = defaults.merging(incoming) { $1 }
         let decoder = JSONDecoder()

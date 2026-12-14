@@ -12,6 +12,25 @@ let path = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "target/
 guard let handle = dlopen(path, RTLD_NOW) else { fatalError(String(cString: dlerror())) }
 let show = unsafeBitCast(dlsym(handle, "stead_settings_show_v1"), to: Show.self)
 let update = unsafeBitCast(dlsym(handle, "stead_settings_update_v1"), to: Update.self)
+typealias Event = @convention(c) (UnsafePointer<CChar>?) -> Void
+let event = unsafeBitCast(dlsym(handle, "stead_settings_event_v1"), to: Event.self)
+
+/// About as many as chrome://flags lists, to feel the Experiments page's weight.
+let experiments: [[String: Any]] = (0..<600).map { i in
+    var item: [String: Any] = [
+        "internal_name": "sample-experiment-\(i)", "name": "Sample experiment \(i)",
+        "description": "Does something unfinished to page number \(i), for testing. Some break things.",
+        "is_default": i % 97 != 0,
+    ]
+    if i % 3 == 0 {
+        item["options"] = [["internal_name": "sample-experiment-\(i)@0", "description": "Default", "selected": true],
+                           ["internal_name": "sample-experiment-\(i)@1", "description": "Enabled", "selected": false],
+                           ["internal_name": "sample-experiment-\(i)@2", "description": "Disabled", "selected": false]]
+    } else {
+        item["enabled"] = i % 97 == 0
+    }
+    return item
+}
 
 var state: [String: Any] = [
     "profile": ["name": "Jude"],
@@ -43,6 +62,14 @@ let action: Action = { _, message in
     guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
     if let key = object["set"] as? String { state[key] = object["value"] }
     if object["command"] as? String == "make_default" { state["default_browser"] = "yes" }
+    // Requests wait for their reply before the call returns.
+    if let id = object["id"] as? Int {
+        var reply: [String: Any] = ["reply": id, "ok": true]
+        if object["command"] as? String == "experiments" { reply["experiments"] = experiments }
+        let text = String(data: try! JSONSerialization.data(withJSONObject: reply), encoding: .utf8)!
+        text.withCString { event($0) }
+        return
+    }
     json().withCString { update($0) }
 }
 

@@ -133,7 +133,8 @@ struct SettingsView: View {
 
     var body: some View {
         let searchText = query.trimmingCharacters(in: .whitespaces)
-        let entries = SettingsSearch.entries(store.state, experiments: store.experiments ?? [])
+        // Only a search needs the index: browsing pages skips building it.
+        let entries = searchText.isEmpty ? [] : SettingsSearch.entries(store.state, experiments: store.experiments ?? [])
         let found = SettingsSearch.search(searchText, in: entries)
         // Nothing for what was typed: try it spelt the way settings spell it.
         let fixed = found.isEmpty ? SettingsSearch.corrected(searchText) : nil
@@ -236,9 +237,10 @@ private struct Sidebar: View {
                             }
                             ForEach(shown) { item in
                                 SidebarRow(page: item, selected: !searching && item == store.page) {
-                                    store.page = item
-                                    store.site = nil
-                                    query = ""
+                                    // Pressed, then released: the second does nothing.
+                                    if store.page != item { store.page = item }
+                                    if store.site != nil { store.site = nil }
+                                    if !query.isEmpty { query = "" }
                                 }
                             }
                         }
@@ -491,6 +493,7 @@ private struct SidebarRow: View {
     let page: Page
     let selected: Bool
     let action: () -> Void
+    @State private var pressed = false
 
     var body: some View {
         Button(action: action) {
@@ -509,6 +512,16 @@ private struct SidebarRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // A sidebar selects on mouse-down, as Finder's and System Settings'
+        // do; the button stays for the keyboard and accessibility.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !pressed else { return }
+                    pressed = true
+                    action()
+                }
+                .onEnded { _ in pressed = false })
     }
 }
 

@@ -83,7 +83,7 @@ extension EnvironmentValues {
 extension View {
     /// Marks the row a search result for `title` scrolls to and lights.
     func revealable(_ title: String) -> some View {
-        modifier(Revealable(key: SettingsSearch.normalized(title)))
+        modifier(Revealable(title: title))
     }
 }
 
@@ -91,18 +91,23 @@ extension View {
 /// shows where the setting you looked for is.
 private struct Revealable: ViewModifier {
     @Environment(\.reveal) private var reveal
-    let key: String
+    let title: String
     @State private var lit = false
     @State private var anchor = RevealAnchor.Handle()
 
     func body(content: Content) -> some View {
+        // Most rows are never sought: they cost nothing beyond the row.
+        let sought = reveal.map { matches($0.key) } ?? false
         content
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.accentColor.opacity(lit ? 0.3 : 0))
-                    .padding(.horizontal, -7)
-                    .padding(.vertical, -4))
-            .background(RevealAnchor(handle: anchor))
+            .background {
+                if sought || lit {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.accentColor.opacity(lit ? 0.3 : 0))
+                        .padding(.horizontal, -7)
+                        .padding(.vertical, -4)
+                        .background(RevealAnchor(handle: anchor))
+                }
+            }
             .onChange(of: reveal, initial: true) { _, reveal in
                 guard let reveal, matches(reveal.key), Store.shared.revealed != reveal.token else { return }
                 Store.shared.revealed = reveal.token
@@ -117,7 +122,8 @@ private struct Revealable: ViewModifier {
 
     /// "Default browser" finds "Stead is your default browser" too.
     private func matches(_ wanted: String) -> Bool {
-        key == wanted || (wanted.count > 3 && key.hasSuffix(" " + wanted))
+        let key = SettingsSearch.normalized(title)
+        return key == wanted || (wanted.count > 3 && key.hasSuffix(" " + wanted))
     }
 }
 

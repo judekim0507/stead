@@ -14,10 +14,12 @@
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/apple/bundle_locations.h"
 #include "base/files/file_path.h"
@@ -33,6 +35,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -250,7 +253,16 @@ class SettingsController : public ProfileObserver {
   void PushUpdate() {
     update_pending_ = false;
     if (open_ && profile_ && api_) {
-      api_->update(ToJson(Snapshot()).c_str());
+      const base::TimeTicks started = base::TimeTicks::Now();
+      const std::string json = ToJson(Snapshot());
+      const base::TimeDelta built = base::TimeTicks::Now() - started;
+      api_->update(json.c_str());
+      const base::TimeDelta total = base::TimeTicks::Now() - started;
+      if (total > base::Milliseconds(8)) {
+        LOG(WARNING) << "Stead settings: snapshot " << json.size()
+                     << " bytes, built in " << built.InMillisecondsF()
+                     << " ms, shown in " << total.InMillisecondsF() << " ms";
+      }
     }
   }
 
@@ -263,7 +275,24 @@ class SettingsController : public ProfileObserver {
   base::DictValue Snapshot() {
     base::DictValue out;
     for (auto& section : sections_) {
+      // A section slow to describe makes every change in the window lag.
+      std::vector<std::string> keys;
+      for (const auto [key, value] : out) {
+        keys.push_back(key);
+      }
+      const base::TimeTicks started = base::TimeTicks::Now();
       section->Add(out);
+      const base::TimeDelta took = base::TimeTicks::Now() - started;
+      if (took > base::Milliseconds(4)) {
+        std::string added;
+        for (const auto [key, value] : out) {
+          if (std::ranges::find(keys, key) == keys.end()) {
+            added += key + " ";
+          }
+        }
+        LOG(WARNING) << "Stead settings: section took "
+                     << took.InMillisecondsF() << " ms: " << added;
+      }
     }
     return out;
   }
@@ -283,6 +312,7 @@ class SettingsController : public ProfileObserver {
     if (!value) {
       value = &none;
     }
+    const base::TimeTicks started = base::TimeTicks::Now();
     base::DictValue reply;
     reply.Set("ok", true);
     if (const std::string* key = action->FindString("set")) {
@@ -309,6 +339,15 @@ class SettingsController : public ProfileObserver {
     if (std::optional<int> id = action->FindInt("id")) {
       reply.Set("reply", *id);
       self->api_->event(ToJson(reply).c_str());
+    }
+    const base::TimeDelta took = base::TimeTicks::Now() - started;
+    if (took > base::Milliseconds(8)) {
+      const std::string* name = action->FindString("command");
+      if (!name) {
+        name = action->FindString("set");
+      }
+      LOG(WARNING) << "Stead settings: " << (name ? *name : "?") << " took "
+                   << took.InMillisecondsF() << " ms";
     }
     // The window shows its change at once; this confirms or corrects it.
     self->ScheduleUpdate();
