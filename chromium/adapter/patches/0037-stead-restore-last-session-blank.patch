@@ -1,0 +1,61 @@
+--- a/components/sessions/core/tab_restore_service_impl.cc
++++ b/components/sessions/core/tab_restore_service_impl.cc
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ #include <string.h>
+ 
++#include <algorithm>
+ #include <map>
+ #include <memory>
+ #include <optional>
+@@ -1673,6 +1674,17 @@
+   LoadStateChanged();
+ }
+ 
++namespace {
++
++// Stead: every window keeps a hidden blank page for its empty spaces, marked
++// in the tab's extra data (chrome/browser/ui/views/stead/stead_space_tag.h).
++bool IsSteadBlankSessionTab(const SessionTab& tab) {
++  const auto it = tab.extra_data.find("stead.space");
++  return it != tab.extra_data.end() && it->second.starts_with("stead-empty");
++}
++
++}  // namespace
++
+ bool TabRestoreServiceImpl::PersistenceDelegate::ConvertSessionWindowToWindow(
+     SessionWindow* session_window,
+     tab_restore::Window* window) {
+@@ -1709,10 +1721,21 @@
+     splits[split_id] = std::move(split);
+   }
+ 
++  // Stead: the selected tab's index once hidden blank pages are left out.
++  int selected_tab_index = session_window->selected_tab_index;
++  int session_index = -1;
+   for (auto& i : session_window->tabs) {
++    ++session_index;
+     if (i->navigations.empty()) {
+       continue;
+     }
++    // Stead: a window's hidden blank page is not one of its tabs.
++    if (IsSteadBlankSessionTab(*i)) {
++      if (session_index < session_window->selected_tab_index) {
++        --selected_tab_index;
++      }
++      continue;
++    }
+     window->tabs.push_back(std::make_unique<tab_restore::Tab>());
+     tab_restore::Tab& tab = *window->tabs.back();
+ 
+@@ -1746,8 +1769,8 @@
+   window->tab_groups = std::move(groups);
+   window->split_tabs = std::move(splits);
+   window->selected_tab_index =
+-      std::min(session_window->selected_tab_index,
+-               static_cast<int>(window->tabs.size() - 1));
++      std::clamp(selected_tab_index, 0,
++                 static_cast<int>(window->tabs.size() - 1));
+   window->extra_data = std::move(session_window->extra_data);
+   window->timestamp = base::Time();
+   window->bounds = session_window->bounds;
