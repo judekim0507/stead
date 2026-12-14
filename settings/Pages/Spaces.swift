@@ -374,11 +374,12 @@ private struct ColorPicker: View {
 struct NewSpaceSheet: View {
     @EnvironmentObject var store: Store
     @Binding var shown: Bool
-    /// Chromium's "Add Profile…" asks for a space with its own data.
-    var startSharing = true
+    /// Starts sharing the shown space's data; off by default, so a new
+    /// space keeps its own.
+    var startSharing = false
     @State private var name = ""
     @State private var color = SpaceColor.blue.rawValue
-    @State private var share = true
+    @State private var share = false
     /// The space whose data it shares.
     @State private var with: String?
     @State private var error: String?
@@ -400,8 +401,8 @@ struct NewSpaceSheet: View {
                     Labelled(
                         title: "Share data with another space",
                         detail: share
-                            ? "It shares history, passwords, extensions and sign-ins with the space you choose, and opens beside it in the same window."
-                            : "It keeps its own history, passwords, extensions and sign-ins, and opens in a new window.")
+                            ? "It shares history, passwords, extensions and sign-ins with the space you choose."
+                            : "It keeps its own history, passwords, extensions and sign-ins.")
                 }
                 .toggleStyle(.switch)
                 .disabled(spaces.isEmpty)
@@ -430,7 +431,7 @@ struct NewSpaceSheet: View {
                     .fill(Color.primary.opacity(0.04)))
         }
         .onAppear {
-            // Shares with the space on show, or the first, by default.
+            // Offers the space on show, or the first, to share with.
             let mine = spaces.first { $0.profile == store.shownProfile?.path }
             with = (mine ?? spaces.first)?.id
             share = startSharing && with != nil

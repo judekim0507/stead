@@ -540,6 +540,9 @@ struct Space {
     name: SharedString,
     /// Its dot's color: one of `space_color`'s names.
     color: SharedString,
+    /// On other data: shown by another Chromium window, swapped in once the
+    /// strip rests here.
+    foreign: bool,
     tabs: Vec<Item>,
     selection: Option<Id>,
     scroll: f32,
@@ -551,6 +554,7 @@ impl Space {
             id: String::new(),
             name: SharedString::default(),
             color: SharedString::default(),
+            foreign: false,
             selection: tabs.first().map(|item| item.id),
             tabs,
             scroll: 0.,
@@ -652,6 +656,10 @@ pub struct Browser {
     space: usize,
     /// The space Chromium last said it shows: followed when it changes.
     reported_space: String,
+    /// A space on other data entered by the strip, told to Chromium once
+    /// the strip rests on it: its window then takes this one's place, which
+    /// mid-swipe would cut the gesture short.
+    foreign_pending: Option<String>,
     /// The spaces side by side, one sidebar wide each, and where the view
     /// is along them (in spaces). Fingers drag it; a release or a click
     /// springs it to a space; whichever space is mostly in view is current.
@@ -767,6 +775,7 @@ impl Browser {
                 let mut space = take(&info.id);
                 space.name = info.name.clone().into();
                 space.color = info.color.clone().into();
+                space.foreign = info.foreign;
                 space
             })
             .collect();
@@ -864,6 +873,13 @@ impl Browser {
             self.tab_hint_on = false;
             changed = true;
         }
+        if let Some(width) = snapshot.width
+            && width > 0.
+            && width != self.sidebar_width
+        {
+            self.sidebar_width = width;
+            changed = true;
+        }
         self.insecure = snapshot.insecure;
         self.can_go_back = snapshot.can_go_back;
         self.can_go_forward = snapshot.can_go_forward;
@@ -909,10 +925,14 @@ impl Browser {
         changed |= reconcile_tabs(&mut self.pinned, &mut self.tabs, incoming);
         // An extension or a Chromium keyboard shortcut can activate a tab
         // outside this space. Follow the real selection without moving it.
-        if let Some(owner) = self
-            .spaces
-            .iter()
-            .position(|space| space.tabs.iter().any(|item| item.id == snapshot.active))
+        // Not on a space on other data: this window's tab stays active
+        // there until the other window takes over.
+        let on_foreign = self.spaces.get(self.space).is_some_and(|space| space.foreign);
+        if !on_foreign
+            && let Some(owner) = self
+                .spaces
+                .iter()
+                .position(|space| space.tabs.iter().any(|item| item.id == snapshot.active))
         {
             self.strip.snap(owner as f32);
             self.turn_from = None;
@@ -1221,6 +1241,7 @@ impl Browser {
             spaces: vec![Space::new(Vec::new())],
             space: 0,
             reported_space: String::new(),
+            foreign_pending: None,
             strip: Spring::new(0., SWIPE_OMEGA).with_rest(0.0004),
             swipe: None,
             turn_from: None,
@@ -2368,15 +2389,35 @@ impl Render for Browser {
             self.enter_space(in_view);
             if self.hosted() {
                 let space = self.spaces[self.space].id.clone();
-                if !space.is_empty() {
-                    self.command("space", 0, &space);
-                }
-                // An empty space stays empty: Chromium shows its blank page.
-                if let Some(id) = self.selection {
-                    self.command("activate", id, "");
+                self.foreign_pending = None;
+                if self.spaces[self.space].foreign {
+                    // Told once the strip rests here (below).
+                    self.foreign_pending = Some(space);
+                } else {
+                    if !space.is_empty() {
+                        self.command("space", 0, &space);
+                    }
+                    // An empty space stays empty: Chromium shows its blank page.
+                    if let Some(id) = self.selection {
+                        self.command("activate", id, "");
+                    }
                 }
             }
             cx.play_haptic_feedback(gpui::HapticFeedbackStyle::Alignment);
+        }
+        // Resting on a space on other data, fingers off: Chromium swaps its
+        // window in.
+        if let Some(space) = &self.foreign_pending {
+            let held = self.swipe.as_ref().is_some_and(|swipe| !swipe.lifted);
+            let resting = (self.strip.value - self.space as f32).abs() < 0.02;
+            if self.spaces[self.space].id != *space {
+                self.foreign_pending = None;
+            } else if !held && self.drag.is_none() && resting {
+                let space = space.clone();
+                self.foreign_pending = None;
+                trace!("turn to {space} on other data");
+                self.command("space", 0, &space);
+            }
         }
 
         let grid = self.grid();

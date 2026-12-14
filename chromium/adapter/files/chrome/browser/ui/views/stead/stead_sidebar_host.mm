@@ -64,6 +64,15 @@
 #include "chrome/browser/ui/views/stead/stead_spaces.h"
 #include "chrome/browser/ui/views/stead/stead_settings.h"
 #include "chrome/browser/profiles/profile_window.h"
+#include "base/token.h"
+#include "base/time/time.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/views/stead/stead_window_group.h"
+#include "ui/base/base_window.h"
 #include "base/no_destructor.h"
 #include "components/prefs/pref_service.h"
 #include "chrome/browser/ui/views/stead/stead_universal.h"
@@ -783,12 +792,12 @@ static NSImage* SpaceDot(NSColor* color, CGFloat size, BOOL ringed) {
   NSMutableArray<NSView*>* rows =
       [NSMutableArray arrayWithObjects:heading, _name, colors, nil];
   if (_spaces.count > 0) {
-    // On by default, with the space shown: a new space beside it. Off, it
-    // gets data of its own, which opens in a window of its own.
+    // Off by default: a new space keeps data of its own. On, it shares the
+    // data of the space picked, the space shown to begin with.
     _share = [NSButton checkboxWithTitle:@"Share data with another space"
                                   target:self
                                   action:@selector(toggleShare:)];
-    _share.state = NSControlStateValueOn;
+    _share.state = NSControlStateValueOff;
     _with = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     for (NSUInteger i = 0; i < _spaces.count; ++i) {
       [_with addItemWithTitle:_spaces[i]];
@@ -864,11 +873,9 @@ static NSImage* SpaceDot(NSColor* color, CGFloat size, BOOL ringed) {
   _with.enabled = sharing;
   _note.stringValue =
       sharing ? @"It shares history, passwords, extensions and sign-ins "
-                @"with the space you pick, and opens in its window. This "
-                @"can’t be changed later."
+                @"with the space you pick. This can’t be changed later."
               : @"It keeps its own history, passwords, extensions and "
-                @"sign-ins, and opens in a new window. This can’t be "
-                @"changed later.";
+                @"sign-ins. This can’t be changed later.";
 }
 
 - (void)viewDidAppear {
@@ -905,6 +912,26 @@ constexpr CGFloat kAwayGap = 8;
 std::string& SpaceToOpen() {
   static base::NoDestructor<std::string> id;
   return *id;
+}
+
+// A window being made for a group: its data (a ProfileKey), the group, the
+// space it shows, and the window whose place it takes.
+struct Join {
+  std::string profile;
+  std::string group;
+  std::string space;
+  bool new_tab = false;
+  base::WeakPtr<SteadSidebarHost> from;
+};
+std::optional<Join>& PendingJoin() {
+  static base::NoDestructor<std::optional<Join>> join;
+  return *join;
+}
+
+// Data being deleted: its windows close without taking their group along.
+std::set<base::FilePath>& Doomed() {
+  static base::NoDestructor<std::set<base::FilePath>> paths;
+  return *paths;
 }
 
 // The blank tab's page: a shade lighter than the sidebar's ground.
@@ -1142,6 +1169,31 @@ SteadSidebarHost::~SteadSidebarHost() {
 }
 
 void SteadSidebarHost::Start() {
+  Hosts().push_back(this);
+  WindowDataHook() = &SteadSidebarHost::WindowData;
+  // A window made for a group, one restored into its group, or a group of
+  // its own.
+  if (std::optional<Join>& join = PendingJoin();
+      join && join->profile == ProfileKeyHere()) {
+    group_ = join->group;
+    join_from_ = join->from;
+    join_space_ = join->space;
+    join_new_tab_ = join->new_tab;
+    joining_ = true;
+    join.reset();
+  } else if (const auto* data = RestoringWindowData()) {
+    if (auto it = data->find(kWindowGroupKey);
+        it != data->end() && !it->second.empty()) {
+      group_ = it->second;
+      auto shown = data->find(kWindowShownKey);
+      restored_hidden_ = shown != data->end() && shown->second == "0";
+      restored_shown_ = !restored_hidden_;
+    }
+  }
+  if (group_.empty()) {
+    group_ = base::Token::CreateRandom().ToString();
+  }
+
   objc_ = std::make_unique<ObjCStorage>();
   objc_->container = [[SteadSidebarContainerView alloc]
       initWithFrame:NSMakeRect(0, 0, width_, 0)];
@@ -1212,11 +1264,18 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
       space_ = SpaceToOpen();
       SpaceToOpen().clear();
     }
+    // A window made for a group shows the space it was made for.
+    if (joining_ && std::ranges::any_of(spaces, [&](const SpaceInfo& space) {
+          return space.id == join_space_;
+        })) {
+      space_ = join_space_;
+    }
     for (int i = 0; i < model->count(); ++i) {
       content::WebContents* const contents = model->GetWebContentsAt(i);
       stead::SteadWebStore::CreateForWebContents(contents);
       if (IsEmptyTab(contents)) {
         contents->SetPageBaseBackgroundColor(kEmptyPageColor);
+        SaveSpaceInSession(contents);
       } else if (SpaceOf(contents).empty()) {
         PlaceInSpace(contents);
       }
@@ -1225,10 +1284,39 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
                        [](base::WeakPtr<SteadSidebarHost> host) {
-                         if (host) {
-                           host->EnsureEmptyTab(/*show=*/false);
-                           host->Settle();
+                         if (!host) {
+                           return;
                          }
+                         host->EnsureEmptyTab(/*show=*/false);
+                         host->Settle();
+                         // Made for a group: it takes its window's place,
+                         // drawn first.
+                         if (host->joining_) {
+                           host->joining_ = false;
+                           SteadSidebarHost* const from =
+                               host->join_from_.get();
+                           if (from && from->OnScreen()) {
+                             host->ShowInPlaceOf(from, host->join_new_tab_);
+                           } else {
+                             host->browser_->GetWindow()->Show();
+                             if (host->join_new_tab_) {
+                               chrome::NewTab(host->browser_,
+                                              NewTabTypes::kNewTabCommand);
+                             }
+                           }
+                         }
+                         // Restored as the one shown: the others of its
+                         // group that showed before it arrived step back.
+                         if (host->restored_shown_) {
+                           host->restored_shown_ = false;
+                           for (SteadSidebarHost* sibling :
+                                host->Siblings()) {
+                             if (sibling->OnScreen()) {
+                               sibling->Park(host->space_);
+                             }
+                           }
+                         }
+                         host->SaveGroup();
                        },
                        weak_factory_.GetWeakPtr()));
     if (PrefService* state = g_browser_process->local_state()) {
@@ -1816,6 +1904,26 @@ void SteadSidebarHost::Shutdown() {
   if (shut_down_) {
     return;
   }
+  // To the eye the group is one window: closing the one shown closes the
+  // others too. Not while quitting (each closes, and is restored, on its
+  // own) or when its data is being deleted (another takes its place).
+  if (active_ && !hidden_ && ever_shown_ && !browser_shutdown::IsTryingToQuit() &&
+      !Doomed().contains(
+          browser_->GetProfile()->GetOriginalProfile()->GetPath())) {
+    for (SteadSidebarHost* sibling : Siblings()) {
+      if (!sibling->hidden_) {
+        continue;
+      }
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(
+                         [](base::WeakPtr<SteadSidebarHost> host) {
+                           if (host && host->browser_) {
+                             host->browser_->GetWindow()->Close();
+                           }
+                         },
+                         sibling->weak_factory_.GetWeakPtr()));
+    }
+  }
   TearDown(/*relayout=*/false);
   shut_down_ = true;
 }
@@ -1827,6 +1935,22 @@ void SteadSidebarHost::Fail(const char* reason) {
 }
 
 void SteadSidebarHost::TearDown(bool relayout) {
+  std::erase(Hosts(), this);
+  // A window made for a group shows itself without its sidebar.
+  if (joining_ && browser_) {
+    joining_ = false;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](BrowserWindowInterface* browser) {
+                         for (BrowserWindowInterface* open :
+                              GetAllBrowserWindowInterfaces()) {
+                           if (open == browser) {
+                             browser->GetWindow()->Show();
+                           }
+                         }
+                       },
+                       browser_.get()));
+  }
   // Drops queued actions, a pending sync and a pending library reply.
   weak_factory_.InvalidateWeakPtrs();
   sync_scheduled_ = false;
@@ -2005,6 +2129,7 @@ void SteadSidebarHost::SyncNow() {
   }
   last_json_ = std::move(json);
   api_->sync(shell_id_, last_json_.c_str());
+  give_width_.reset();
 }
 
 void SteadSidebarHost::NewSpace(double x, double y) {
@@ -2017,15 +2142,7 @@ void SteadSidebarHost::NewSpace(double x, double y) {
   }
   // Every space whose data still exists, to share; the one shown first in
   // line.
-  ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
-  std::vector<SpaceInfo> spaces;
-  for (SpaceInfo& space : AllSpaces()) {
-    ProfileAttributesEntry* const entry = storage.GetProfileAttributesWithPath(
-        manager->user_data_dir().AppendASCII(space.profile));
-    if (entry && !entry->IsOmitted() && !entry->IsEphemeral()) {
-      spaces.push_back(std::move(space));
-    }
-  }
+  const std::vector<SpaceInfo> spaces = ListedSpaces();
   NSMutableArray<NSString*>* names = [NSMutableArray array];
   NSMutableArray<NSString*>* colors = [NSMutableArray array];
   NSInteger selected = 0;
@@ -2091,12 +2208,14 @@ void SteadSidebarHost::CreateSpace(const std::string& name,
     space.name = NextSpaceName();
   }
   if (share.empty()) {
-    // Data of its own: a new profile, named as the space, in a new window.
+    // Data of its own: a new profile, named as the space. Its window joins
+    // this one's group and takes its place, with a new tab.
     ProfileManager::CreateMultiProfileAsync(
         base::UTF8ToUTF16(space.name), profiles::GetPlaceholderAvatarIndex(),
         /*is_hidden=*/false,
         base::BindOnce(
-            [](SpaceInfo space, Profile* created) {
+            [](base::WeakPtr<SteadSidebarHost> host, SpaceInfo space,
+               Profile* created) {
               if (!created) {
                 return;
               }
@@ -2105,13 +2224,19 @@ void SteadSidebarHost::CreateSpace(const std::string& name,
               if (id.empty()) {
                 return;
               }
-              SpaceToOpen() = id;
-              profiles::OpenBrowserWindowForProfile(
-                  base::DoNothing(), /*always_create=*/true,
-                  /*is_new_profile=*/true, /*open_command_line_urls=*/false,
-                  created);
+              if (host && host->OnScreen()) {
+                host->OpenSibling(created, id, /*new_tab=*/true);
+                return;
+              }
+              if (!OpenSpace(created, id)) {
+                SpaceToOpen() = id;
+                profiles::OpenBrowserWindowForProfile(
+                    base::DoNothing(), /*always_create=*/true,
+                    /*is_new_profile=*/true,
+                    /*open_command_line_urls=*/false, created);
+              }
             },
-            space));
+            weak_factory_.GetWeakPtr(), space));
     return;
   }
   const base::FilePath path = base::FilePath::FromUTF8Unsafe(share);
@@ -2119,23 +2244,15 @@ void SteadSidebarHost::CreateSpace(const std::string& name,
   if (!AddSpace(space)) {
     return;
   }
-  if (space.profile == ProfileKey(browser_->GetProfile())) {
-    // Here: turn to it with a new tab.
-    space_ = space.id;
-    chrome::NewTab(browser_, NewTabTypes::kNewTabCommand);
-    ScheduleSync();
-    return;
-  }
-  // Another profile's: it opens in a window of that profile.
-  SpaceToOpen() = space.id;
-  profiles::SwitchToProfile(path, /*always_create=*/true);
+  // Turns to it with a new tab: here, or in the group's window for its data.
+  TurnTo(space, /*new_tab=*/true);
 }
 
 void SteadSidebarHost::SpaceMenu(const std::string& id, double x, double y) {
   if (!objc_ || !objc_->container) {
     return;
   }
-  const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+  const std::vector<SpaceInfo> spaces = ListedSpaces();
   auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
   if (it == spaces.end()) {
     return;
@@ -2209,10 +2326,9 @@ void SteadSidebarHost::SpaceMenu(const std::string& id, double x, double y) {
                 }];
   // The last space on its data goes with the data, unless it is the last
   // data there is.
-  remove.enabled = spaces.size() > 1 ||
-                   std::ranges::any_of(AllSpaces(), [&](const SpaceInfo& other) {
-                     return other.profile != it->profile;
-                   });
+  remove.enabled = std::ranges::any_of(spaces, [&](const SpaceInfo& other) {
+    return other.id != it->id;
+  });
   [menu addItem:remove];
   [menu popUpMenuPositioningItem:nil
                       atLocation:Anchor(objc_->container, x, y).origin
@@ -2220,7 +2336,7 @@ void SteadSidebarHost::SpaceMenu(const std::string& id, double x, double y) {
 }
 
 void SteadSidebarHost::EditSpace(const std::string& id, double x, double y) {
-  const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+  const std::vector<SpaceInfo> spaces = ListedSpaces();
   auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
   if (it == spaces.end() || !objc_ || !objc_->container) {
     return;
@@ -2256,7 +2372,7 @@ void SteadSidebarHost::EditSpace(const std::string& id, double x, double y) {
 }
 
 void SteadSidebarHost::MoveSpaceBy(const std::string& id, int delta) {
-  const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
+  const std::vector<SpaceInfo> spaces = ListedSpaces();
   auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
   if (it == spaces.end()) {
     return;
@@ -2275,16 +2391,22 @@ void SteadSidebarHost::MoveSpaceBy(const std::string& id, int delta) {
 }
 
 void SteadSidebarHost::DeleteSpace(const std::string& id) {
-  const std::vector<SpaceInfo> spaces = SpacesFor(browser_->GetProfile());
-  auto it = std::ranges::find(spaces, id, &SpaceInfo::id);
-  if (it == spaces.end() || !objc_ || !objc_->container.window) {
+  const std::vector<SpaceInfo> listed = ListedSpaces();
+  auto it = std::ranges::find(listed, id, &SpaceInfo::id);
+  if (it == listed.end() || !objc_ || !objc_->container.window) {
     return;
   }
+  // The spaces on its data, and the window holding their tabs, if open.
+  std::vector<SpaceInfo> spaces;
+  std::ranges::copy_if(listed, std::back_inserter(spaces),
+                       [&](const SpaceInfo& space) {
+                         return space.profile == it->profile;
+                       });
+  SteadSidebarHost* const owner =
+      it->profile == ProfileKeyHere() ? this : Sibling(it->profile);
   if (spaces.size() < 2) {
     // The last on its data: the data goes too, and with it its windows.
-    if (std::ranges::none_of(AllSpaces(), [&](const SpaceInfo& other) {
-          return other.profile != it->profile;
-        })) {
+    if (listed.size() < 2) {
       return;
     }
     NSAlert* alert = [[NSAlert alloc] init];
@@ -2292,19 +2414,20 @@ void SteadSidebarHost::DeleteSpace(const std::string& id) {
         [NSString stringWithFormat:@"Delete “%@” and its data?",
                                    base::SysUTF8ToNSString(it->name)];
     alert.informativeText =
-        @"No other space shares its data. Its windows close, and its "
-        @"history, passwords, bookmarks and settings are erased from this "
-        @"Mac.";
+        @"No other space shares its data. Its history, passwords, "
+        @"bookmarks and settings are erased from this Mac.";
     [alert addButtonWithTitle:@"Delete"];
     [alert addButtonWithTitle:@"Cancel"];
     alert.buttons.firstObject.hasDestructiveAction = YES;
     const base::FilePath path =
-        browser_->GetProfile()->GetOriginalProfile()->GetPath();
+        g_browser_process->profile_manager()->user_data_dir().AppendASCII(
+            it->profile);
     [alert beginSheetModalForWindow:objc_->container.window
                   completionHandler:^(NSModalResponse response) {
                     if (response != NSAlertFirstButtonReturn) {
                       return;
                     }
+                    LeaveProfile(path);
                     g_browser_process->profile_manager()
                         ->GetDeleteProfileHelper()
                         .MaybeScheduleProfileForDeletion(
@@ -2313,14 +2436,19 @@ void SteadSidebarHost::DeleteSpace(const std::string& id) {
                   }];
     return;
   }
-  // Its tabs go to the space before it (the next, for the first).
+  // Its tabs go to the space before it on its data (the next, for the
+  // first).
+  auto mine = std::ranges::find(spaces, id, &SpaceInfo::id);
   const SpaceInfo& heir =
-      it == spaces.begin() ? *std::next(it) : *std::prev(it);
-  TabStripModel* const model = browser_->GetTabStripModel();
+      mine == spaces.begin() ? *std::next(mine) : *std::prev(mine);
   int count = 0;
-  for (int i = 0; i < model->count(); ++i) {
-    if (!model->IsTabPinned(i) && SpaceOf(model->GetWebContentsAt(i)) == id) {
-      ++count;
+  if (owner) {
+    TabStripModel* const model = owner->browser_->GetTabStripModel();
+    for (int i = 0; i < model->count(); ++i) {
+      if (!model->IsTabPinned(i) &&
+          SpaceOf(model->GetWebContentsAt(i)) == id) {
+        ++count;
+      }
     }
   }
   NSAlert* alert = [[NSAlert alloc] init];
@@ -2336,27 +2464,36 @@ void SteadSidebarHost::DeleteSpace(const std::string& id) {
   [alert addButtonWithTitle:@"Delete"];
   [alert addButtonWithTitle:@"Cancel"];
   alert.buttons.firstObject.hasDestructiveAction = YES;
-  auto weak = weak_factory_.GetWeakPtr();
+  auto weak = owner ? owner->weak_factory_.GetWeakPtr()
+                    : base::WeakPtr<SteadSidebarHost>();
   const std::string doomed = id;
   const std::string to = heir.id;
   [alert beginSheetModalForWindow:objc_->container.window
                 completionHandler:^(NSModalResponse response) {
-                  if (response != NSAlertFirstButtonReturn || !weak) {
+                  if (response != NSAlertFirstButtonReturn) {
                     return;
                   }
-                  TabStripModel* const strip = weak->browser_->GetTabStripModel();
-                  for (int i = 0; strip && i < strip->count(); ++i) {
-                    content::WebContents* const contents =
-                        strip->GetWebContentsAt(i);
-                    if (SpaceOf(contents) == doomed) {
-                      weak->PlaceInSpace(contents, to);
+                  if (weak) {
+                    TabStripModel* const strip =
+                        weak->browser_->GetTabStripModel();
+                    for (int i = 0; strip && i < strip->count(); ++i) {
+                      content::WebContents* const contents =
+                          strip->GetWebContentsAt(i);
+                      if (SpaceOf(contents) == doomed) {
+                        weak->PlaceInSpace(contents, to);
+                      }
+                    }
+                    if (weak->space_ == doomed) {
+                      weak->space_ = to;
+                    }
+                    if (weak->away_ == doomed) {
+                      weak->away_ = to;
                     }
                   }
-                  if (weak->space_ == doomed) {
-                    weak->space_ = to;
-                  }
                   RemoveSpace(doomed);
-                  weak->ScheduleSync();
+                  if (weak) {
+                    weak->ScheduleSync();
+                  }
                 }];
 }
 
@@ -2485,17 +2622,48 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     return std::ranges::any_of(
         spaces, [&](const SpaceInfo& space) { return space.id == id; });
   };
+  // The dots list every space, whatever its data; those on other data show
+  // in another window of the group, which takes this one's place.
+  const std::vector<SpaceInfo> listed = ListedSpaces();
+  const std::string here = ProfileKeyHere();
   if (!spaces.empty()) {
     if (!known(space_)) {
       space_ = spaces.front().id;
     }
-    for (const SpaceInfo& space : spaces) {
-      snapshot.spaces.push_back(
-          {.id = space.id, .name = space.name, .color = space.color});
+    for (const SpaceInfo& space : listed) {
+      snapshot.spaces.push_back({.id = space.id,
+                                 .name = space.name,
+                                 .color = space.color,
+                                 .foreign = space.profile != here});
     }
-    snapshot.space = space_;
+    // Hidden while a sibling shows a space of its own, the shell stays on
+    // that one.
+    snapshot.space =
+        !away_.empty() && std::ranges::any_of(listed,
+                                              [&](const SpaceInfo& space) {
+                                                return space.id == away_;
+                                              })
+            ? away_
+            : space_;
   }
+  snapshot.width = give_width_;
   snapshot.tabs.reserve(static_cast<size_t>(model->count()));
+  const auto send_icon = [&](uint64_t id, content::WebContents* contents) {
+    if (!api_->favicon) {
+      return;
+    }
+    auto* navigation = contents->GetController().GetVisibleEntry();
+    const auto* status = navigation ? &navigation->GetFavicon() : nullptr;
+    if (status && status->valid && !status->image.IsEmpty()) {
+      auto& icon = objc_->icons[id];
+      icon.seen = true;
+      if (icon.image != status->image) {
+        icon.image = status->image;
+        SendIcon(api_->favicon, shell_id_, id, icon.image);
+        *icons_changed = true;
+      }
+    }
+  };
   for (int index = 0; index < model->count(); ++index) {
     tabs::TabInterface* const tab = model->GetTabAtIndex(index);
     content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
@@ -2539,19 +2707,7 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     if (model->selection_model().size() > 1 && model->IsTabSelected(index)) {
       snapshot.selected.push_back(entry.id);
     }
-    if (api_->favicon) {
-      auto* navigation = contents->GetController().GetVisibleEntry();
-      const auto* status = navigation ? &navigation->GetFavicon() : nullptr;
-      if (status && status->valid && !status->image.IsEmpty()) {
-        auto& icon = objc_->icons[entry.id];
-        icon.seen = true;
-        if (icon.image != status->image) {
-          icon.image = status->image;
-          SendIcon(api_->favicon, shell_id_, entry.id, icon.image);
-          *icons_changed = true;
-        }
-      }
-    }
+    send_icon(entry.id, contents);
     entry.title = base::UTF16ToUTF8(contents->GetTitle());
     entry.url = contents->GetVisibleURL().possibly_invalid_spec();
     entry.pinned = model->IsTabPinned(index);
@@ -2564,6 +2720,32 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
       }
     }
     snapshot.tabs.push_back(std::move(entry));
+  }
+  // The group's other windows' tabs, under their spaces, so a swipe shows
+  // them on the way there.
+  for (SteadSidebarHost* sibling : Siblings()) {
+    TabStripModel* const other = sibling->browser_->GetTabStripModel();
+    for (int i = 0; other && i < other->count(); ++i) {
+      tabs::TabInterface* const tab = other->GetTabAtIndex(i);
+      content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
+      if (!contents || other->IsTabPinned(i) || IsEmptyTab(contents)) {
+        continue;
+      }
+      TabSnapshot entry;
+      entry.id = TabId(tab);
+      entry.space = SpaceOf(contents);
+      if (!entry.id ||
+          std::ranges::none_of(listed, [&](const SpaceInfo& space) {
+            return space.id == entry.space;
+          })) {
+        continue;
+      }
+      send_icon(entry.id, contents);
+      entry.title = base::UTF16ToUTF8(contents->GetTitle());
+      entry.url = contents->GetVisibleURL().possibly_invalid_spec();
+      entry.loading = contents->IsLoading();
+      snapshot.tabs.push_back(std::move(entry));
+    }
   }
   for (auto it = objc_->icons.begin(); it != objc_->icons.end();) {
     if (!it->second.seen) {
@@ -2776,6 +2958,20 @@ void SteadSidebarHost::HandleAction(std::string action,
         model->ActivateTabAt(
             index, TabStripUserGestureDetails(
                        TabStripUserGestureDetails::GestureType::kOther));
+        return;
+      }
+      // A tab of another window of the group: that window, on it.
+      for (SteadSidebarHost* sibling : Siblings()) {
+        TabStripModel* const other = sibling->browser_->GetTabStripModel();
+        for (int i = 0; other && i < other->count(); ++i) {
+          if (TabId(other->GetTabAtIndex(i)) == tab_id) {
+            other->ActivateTabAt(i);
+            if (!sibling->OnScreen()) {
+              sibling->ShowInPlaceOf(this, /*new_tab=*/false);
+            }
+            return;
+          }
+        }
       }
       return;
     }
@@ -2809,14 +3005,11 @@ void SteadSidebarHost::HandleAction(std::string action,
     case ActionType::kSpace:
       // Turned to (from a swipe or a dot); its tab follows, or with none,
       // the blank tab.
-      for (const SpaceInfo& space : SpacesFor(browser_->GetProfile())) {
+      // A space on other data shows in the group's window for it.
+      for (const SpaceInfo& space : ListedSpaces()) {
         if (space.id == value) {
-          space_ = value;
-          if (NearestInSpace(0, TabStripModel::kNoTab) ==
-              TabStripModel::kNoTab) {
-            EnsureEmptyTab(/*show=*/true);
-          }
-          ScheduleSync();
+          TurnTo(space, /*new_tab=*/false);
+          break;
         }
       }
       return;
@@ -2973,6 +3166,405 @@ void SteadSidebarHost::HandleAction(std::string action,
       return;
     }
   }
+}
+
+// Windows on different data, shown as one ----------------------------------
+
+// static
+std::vector<SpaceInfo> SteadSidebarHost::ListedSpaces() {
+  std::vector<SpaceInfo> listed;
+  ProfileManager* const manager = g_browser_process->profile_manager();
+  if (!manager) {
+    return listed;
+  }
+  ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
+  for (SpaceInfo& space : AllSpaces()) {
+    const base::FilePath path =
+        manager->user_data_dir().AppendASCII(space.profile);
+    ProfileAttributesEntry* const entry =
+        storage.GetProfileAttributesWithPath(path);
+    if (entry && !entry->IsOmitted() && !entry->IsEphemeral() &&
+        !Doomed().contains(path)) {
+      listed.push_back(std::move(space));
+    }
+  }
+  return listed;
+}
+
+// static
+std::vector<SteadSidebarHost*>& SteadSidebarHost::Hosts() {
+  static base::NoDestructor<std::vector<SteadSidebarHost*>> hosts;
+  return *hosts;
+}
+
+std::vector<SteadSidebarHost*> SteadSidebarHost::Siblings() const {
+  std::vector<SteadSidebarHost*> siblings;
+  for (SteadSidebarHost* host : Hosts()) {
+    if (host != this && host->active_ && host->group_ == group_) {
+      siblings.push_back(host);
+    }
+  }
+  return siblings;
+}
+
+SteadSidebarHost* SteadSidebarHost::Sibling(const std::string& profile) const {
+  for (SteadSidebarHost* sibling : Siblings()) {
+    if (sibling->ProfileKeyHere() == profile) {
+      return sibling;
+    }
+  }
+  return nullptr;
+}
+
+// static
+std::map<std::string, std::string> SteadSidebarHost::WindowData(
+    BrowserWindowInterface* browser) {
+  for (SteadSidebarHost* host : Hosts()) {
+    if (host->browser_ == browser && !host->group_.empty()) {
+      return {{kWindowGroupKey, host->group_},
+              {kWindowShownKey, host->hidden_ ? "0" : "1"}};
+    }
+  }
+  return {};
+}
+
+std::string SteadSidebarHost::ProfileKeyHere() const {
+  return ProfileKey(browser_->GetProfile());
+}
+
+bool SteadSidebarHost::OnScreen() const {
+  views::Widget* const widget =
+      browser_view_ ? browser_view_->GetWidget() : nullptr;
+  return active_ && !hidden_ && widget && !widget->IsClosed() &&
+         (widget->IsVisible() || widget->IsMinimized());
+}
+
+void SteadSidebarHost::SaveGroup() {
+  SessionService* const service =
+      SessionServiceFactory::GetForProfileIfExisting(browser_->GetProfile());
+  if (!service) {
+    return;
+  }
+  service->AddWindowExtraData(browser_->GetSessionID(), kWindowGroupKey,
+                              group_);
+  service->AddWindowExtraData(browser_->GetSessionID(), kWindowShownKey,
+                              hidden_ ? "0" : "1");
+}
+
+bool SteadSidebarHost::HoldsShow() {
+  if (!active_) {
+    return false;
+  }
+  if (hidden_) {
+    // Shown from elsewhere (the Dock, a link, Settings) while another of
+    // its group is on screen: it takes that one's place, on its own space.
+    for (SteadSidebarHost* sibling : Siblings()) {
+      if (sibling->OnScreen()) {
+        Present(space_);
+        ShowInPlaceOf(sibling, /*new_tab=*/false);
+        return true;
+      }
+    }
+    hidden_ = false;
+    away_.clear();
+    if (views::Widget* const widget = browser_view_->GetWidget()) {
+      widget->GetNativeWindow().GetNativeNSWindow().excludedFromWindowsMenu =
+          NO;
+    }
+    SaveGroup();
+    ScheduleSync();
+  } else if (restored_hidden_) {
+    // Restored as one standing by: hidden, if another of its group shows.
+    restored_hidden_ = false;
+    if (std::ranges::any_of(Siblings(), &SteadSidebarHost::OnScreen)) {
+      hidden_ = true;
+      if (views::Widget* const widget = browser_view_->GetWidget()) {
+        widget->GetNativeWindow().GetNativeNSWindow().excludedFromWindowsMenu =
+            YES;
+      }
+      return true;
+    }
+  }
+  ever_shown_ = true;
+  return false;
+}
+
+// static
+bool SteadSidebarHost::OpenSpace(Profile* profile, const std::string& space) {
+  // The window in front: the last active one's group's shown window.
+  BrowserWindowInterface* const last =
+      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+  SteadSidebarHost* front = nullptr;
+  for (SteadSidebarHost* host : Hosts()) {
+    if (host->browser_ == last) {
+      front = host->OnScreen() ? host : nullptr;
+      for (SteadSidebarHost* sibling : host->Siblings()) {
+        if (!front && sibling->OnScreen()) {
+          front = sibling;
+        }
+      }
+    }
+  }
+  for (SteadSidebarHost* host : Hosts()) {
+    if (!front && host->OnScreen()) {
+      front = host;
+    }
+  }
+  if (!front) {
+    return false;
+  }
+  if (ProfileKey(profile) == front->ProfileKeyHere() ||
+      front->Sibling(ProfileKey(profile))) {
+    for (const SpaceInfo& info : ListedSpaces()) {
+      if (info.id == space) {
+        front->TurnTo(info, /*new_tab=*/true);
+        return true;
+      }
+    }
+    return false;
+  }
+  front->OpenSibling(profile, space, /*new_tab=*/true);
+  return true;
+}
+
+// static
+void SteadSidebarHost::LeaveProfile(const base::FilePath& path) {
+  Doomed().insert(path);
+  // Copied: turning may make windows.
+  const std::vector<SteadSidebarHost*> hosts = Hosts();
+  for (SteadSidebarHost* host : hosts) {
+    if (!host->OnScreen() ||
+        host->browser_->GetProfile()->GetOriginalProfile()->GetPath() !=
+            path) {
+      continue;
+    }
+    // The first space on other data takes its place: in its window of the
+    // group, else in one made for it.
+    const std::string here = host->ProfileKeyHere();
+    const std::vector<SpaceInfo> listed = ListedSpaces();
+    SteadSidebarHost* sibling = nullptr;
+    for (SteadSidebarHost* candidate : host->Siblings()) {
+      if (!sibling && candidate->ProfileKeyHere() != here &&
+          !Doomed().contains(candidate->browser_->GetProfile()
+                                 ->GetOriginalProfile()
+                                 ->GetPath())) {
+        sibling = candidate;
+      }
+    }
+    if (sibling) {
+      sibling->Present(sibling->space_);
+      sibling->ShowInPlaceOf(host, /*new_tab=*/false);
+      continue;
+    }
+    for (const SpaceInfo& space : listed) {
+      if (space.profile != here) {
+        host->TurnTo(space, /*new_tab=*/false);
+        break;
+      }
+    }
+  }
+}
+
+void SteadSidebarHost::TurnTo(const SpaceInfo& space, bool new_tab) {
+  if (space.profile == ProfileKeyHere()) {
+    space_ = space.id;
+    if (new_tab) {
+      chrome::NewTab(browser_, NewTabTypes::kNewTabCommand);
+    } else if (NearestInSpace(0, TabStripModel::kNoTab) ==
+               TabStripModel::kNoTab) {
+      EnsureEmptyTab(/*show=*/true);
+    }
+    ScheduleSync();
+    return;
+  }
+  if (SteadSidebarHost* const sibling = Sibling(space.profile)) {
+    sibling->Present(space.id);
+    sibling->ShowInPlaceOf(this, new_tab);
+    return;
+  }
+  ProfileManager* const manager = g_browser_process->profile_manager();
+  if (!manager) {
+    return;
+  }
+  const base::FilePath path =
+      manager->user_data_dir().AppendASCII(space.profile);
+  if (Profile* const profile = manager->GetProfileByPath(path)) {
+    OpenSibling(profile, space.id, new_tab);
+    return;
+  }
+  manager->CreateProfileAsync(
+      path, base::BindOnce(
+                [](base::WeakPtr<SteadSidebarHost> host, std::string space,
+                   bool new_tab, Profile* profile) {
+                  if (host && profile) {
+                    host->OpenSibling(profile, space, new_tab);
+                  }
+                },
+                weak_factory_.GetWeakPtr(), space.id, new_tab));
+}
+
+void SteadSidebarHost::Present(const std::string& space) {
+  space_ = space;
+  TabStripModel* const model = browser_->GetTabStripModel();
+  if (!model) {
+    return;
+  }
+  // Its tab stays if it is in the space (or pinned, in every space); else
+  // the nearest of the space's tabs, else blank.
+  const int active = model->active_index();
+  const bool stays =
+      model->ContainsIndex(active) &&
+      (model->IsTabPinned(active) ||
+       SpaceOf(model->GetWebContentsAt(active)) == space);
+  if (!stays) {
+    const int next = NearestInSpace(std::max(active, 0), TabStripModel::kNoTab);
+    if (model->ContainsIndex(next)) {
+      model->ActivateTabAt(next);
+    } else {
+      EnsureEmptyTab(/*show=*/true);
+    }
+  }
+  ScheduleSync();
+}
+
+void SteadSidebarHost::MatchLook(const SteadSidebarHost& from) {
+  if (!objc_) {
+    return;
+  }
+  if (from.width_ != width_) {
+    width_ = from.width_;
+    give_width_ = width_;
+  }
+  collapsed_ = from.collapsed_;
+  peeking_ = false;
+  const double place = collapsed_ ? 0 : 1;
+  for (Motion* motion : {&objc_->room, &objc_->shown}) {
+    motion->value = place;
+    motion->target = place;
+    motion->velocity = 0;
+  }
+  reserved_ = static_cast<int>(
+      std::lround(width_ * place + kAwayGap * (1 - place)));
+  browser_view_->InvalidateLayout();
+  if (views::Widget* const widget = browser_view_->GetWidget()) {
+    widget->LayoutRootViewIfNecessary();
+  }
+  Place();
+}
+
+void SteadSidebarHost::ShowInPlaceOf(SteadSidebarHost* from, bool new_tab) {
+  views::Widget* const mine = browser_view_ ? browser_view_->GetWidget()
+                                            : nullptr;
+  views::Widget* const theirs =
+      from && from->browser_view_ ? from->browser_view_->GetWidget() : nullptr;
+  if (!mine || !theirs || from == this) {
+    return;
+  }
+  MatchLook(*from);
+  mine->SetBounds(theirs->IsFullscreen() ? theirs->GetRestoredBounds()
+                                         : theirs->GetWindowBoundsInScreen());
+  hidden_ = false;
+  away_.clear();
+  NSWindow* const window = mine->GetNativeWindow().GetNativeNSWindow();
+  NSWindow* const other = theirs->GetNativeWindow().GetNativeNSWindow();
+  window.excludedFromWindowsMenu = NO;
+  SaveGroup();
+  SyncNow();
+  const bool shown_before = ever_shown_;
+  if (shown_before && other.visible) {
+    // Drawn behind it first, so it is whole when it comes forward.
+    [window orderWindow:NSWindowBelow relativeTo:other.windowNumber];
+  }
+  const auto swap = [](base::WeakPtr<SteadSidebarHost> me,
+                       base::WeakPtr<SteadSidebarHost> from, bool show,
+                       bool new_tab) {
+    if (!me) {
+      return;
+    }
+    if (show) {
+      me->browser_->GetWindow()->Show();
+    }
+    if (from && from.get() != me.get() && !from->hidden_) {
+      from->Park(me->space_);
+    }
+    if (new_tab) {
+      chrome::NewTab(me->browser_, NewTabTypes::kNewTabCommand);
+    }
+  };
+  if (shown_before) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(swap, weak_factory_.GetWeakPtr(),
+                       from->weak_factory_.GetWeakPtr(), /*show=*/true,
+                       new_tab),
+        base::Milliseconds(40));
+    return;
+  }
+  // Never shown: it comes forward now, and the other goes once it has drawn.
+  browser_->GetWindow()->Show();
+  if (new_tab) {
+    chrome::NewTab(browser_, NewTabTypes::kNewTabCommand);
+  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(swap, weak_factory_.GetWeakPtr(),
+                     from->weak_factory_.GetWeakPtr(), /*show=*/false,
+                     /*new_tab=*/false),
+      base::Milliseconds(120));
+}
+
+void SteadSidebarHost::OpenSibling(Profile* profile,
+                                   const std::string& space,
+                                   bool new_tab) {
+  views::Widget* const widget = browser_view_ ? browser_view_->GetWidget()
+                                              : nullptr;
+  if (!profile || !widget) {
+    return;
+  }
+  PendingJoin() = Join{.profile = ProfileKey(profile),
+                       .group = group_,
+                       .space = space,
+                       .new_tab = new_tab,
+                       .from = weak_factory_.GetWeakPtr()};
+  BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,
+                                   profile, /*user_gesture=*/true);
+  params.initial_bounds = widget->IsFullscreen()
+                              ? widget->GetRestoredBounds()
+                              : widget->GetWindowBoundsInScreen();
+  BrowserWindowInterface* const created =
+      CreateBrowserWindow(std::move(params));
+  if (!created) {
+    PendingJoin().reset();
+    return;
+  }
+  // Its blank tab, which shows until it turns to a space with tabs. The
+  // window shows itself once its sidebar is in (OnLibraryLoaded).
+  chrome::AddTabAt(created, GURL(url::kAboutBlankURL), -1,
+                   /*foreground=*/true);
+  if (TabStripModel* const model = created->GetTabStripModel();
+      model && model->count() > 0) {
+    content::WebContents* const blank = model->GetWebContentsAt(0);
+    TagSpace(blank, kEmptyTabSpace);
+    blank->SetPageBaseBackgroundColor(kEmptyPageColor);
+  }
+}
+
+void SteadSidebarHost::Park(const std::string& space) {
+  views::Widget* const widget =
+      browser_view_ ? browser_view_->GetWidget() : nullptr;
+  if (!widget || widget->IsClosed()) {
+    return;
+  }
+  hidden_ = true;
+  away_ = space;
+  if (objc_) {
+    [objc_->popover close];
+    [objc_->container endEditing];
+  }
+  widget->GetNativeWindow().GetNativeNSWindow().excludedFromWindowsMenu = YES;
+  widget->Hide();
+  SaveGroup();
+  ScheduleSync();
 }
 
 }  // namespace stead

@@ -1,0 +1,82 @@
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/sessions/session_restore.h"
+ 
++#include "chrome/browser/ui/views/stead/stead_window_group.h"
++
+ #include <stddef.h>
+ 
+ #include <algorithm>
+@@ -1422,9 +1424,12 @@
+       }
+     }
+ 
++    // Stead: the window's group, read by its sidebar host as it is made.
++    stead::RestoringWindowData() = &extra_data;
+     BrowserWindowInterface* browser_window =
+         waap::CreateBrowserWindowAndRecordCreationSource(
+             std::move(params), waap::NewWindowCreationSource::kSessionRestore);
++    stead::RestoringWindowData() = nullptr;
+     g_is_any_session_restored = true;
+     return browser_window;
+   }
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -31,6 +31,7 @@
+ #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
+ #include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_window.h"
++#include "chrome/browser/ui/views/stead/stead_window_group.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+ #include "chrome/browser/ui/startup/startup_browser_creator.h"
+@@ -789,6 +790,15 @@
+     }
+   }
+ 
++  // Stead: the window's group outlives a rewrite of the session file.
++  if (stead::WindowDataHook()) {
++    for (const auto& [key, value] : stead::WindowDataHook()(browser)) {
++      command_storage_manager()->AppendRebuildCommand(
++          sessions::CreateAddWindowExtraDataCommand(browser->GetSessionID(),
++                                                    key, value));
++    }
++  }
++
+   if (const auto* const controller =
+           tabs::VerticalTabStripStateController::From(browser)) {
+     command_storage_manager()->AppendRebuildCommand(
+--- a/chrome/browser/ui/profiles/profile_picker.cc
++++ b/chrome/browser/ui/profiles/profile_picker.cc
+@@ -167,6 +167,12 @@
+ 
+ // static
+ StartupProfileMode ProfilePicker::GetStartupMode() {
++  // Stead: profiles are spaces' data, all in one window; launching never
++  // asks which to open. The last session's spaces come back instead.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("stead-shell")) {
++    return StartupProfileMode::kBrowserWindow;
++  }
++
+   AvailabilityOnStartup availability_on_startup = GetAvailabilityOnStartup();
+ 
+   if (availability_on_startup == AvailabilityOnStartup::kDisabled) {
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -1668,6 +1668,14 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  // Stead: a window standing in for another (its space's data differs)
++  // shows in that window's place instead, or stays hidden while restoring.
++  if (stead_sidebar_ && stead_sidebar_->HoldsShow()) {
++    return;
++  }
++#endif
++
+   if (auto* manager = InitialWebUIManager::From(browser())) {
+     if (manager->RequestDeferShow(base::BindOnce(
+             &BrowserView::Show, weak_ptr_factory_.GetWeakPtr()))) {

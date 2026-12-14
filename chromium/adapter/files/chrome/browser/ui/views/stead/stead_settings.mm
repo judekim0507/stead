@@ -9,6 +9,7 @@
 // back, and answers each change with a fresh snapshot. The values themselves
 // come from sections (stead_settings_section.h), one per part of the window.
 
+#include "chrome/browser/ui/views/stead/stead_sidebar_host.h"
 #include "chrome/browser/ui/views/stead/stead_settings.h"
 
 #import <Foundation/Foundation.h>
@@ -472,6 +473,7 @@ class SettingsController : public ProfileObserver {
     }
     View(*other, base::BindOnce(
                      [](base::FilePath doomed) {
+                       SteadSidebarHost::LeaveProfile(doomed);
                        g_browser_process->profile_manager()
                            ->GetDeleteProfileHelper()
                            .MaybeScheduleProfileForDeletion(

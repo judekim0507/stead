@@ -54,6 +54,7 @@ source_set("stead") {
     "stead_settings_section.cc",
     "stead_settings_section.h",
     "stead_space_tag.h",
+    "stead_window_group.h",
     "stead_spaces.cc",
     "stead_spaces.h",
     "stead_universal.cc",

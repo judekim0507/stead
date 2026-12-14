@@ -36,6 +36,7 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_window.h"
+#include "chrome/browser/ui/views/stead/stead_sidebar_host.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
 #include "chrome/browser/ui/views/stead/stead_spaces.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -175,6 +176,7 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
         Fail(reply, "Open Settings from another space’s window to delete this one and its data.");
         return true;
       }
+      SteadSidebarHost::LeaveProfile(path);
       g_browser_process->profile_manager()
           ->GetDeleteProfileHelper()
           .MaybeScheduleProfileForDeletion(
@@ -223,14 +225,19 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
                 if (!created) {
                   return;
                 }
-                ClaimFirstSpace({.id = NewSpaceId(),
-                                 .name = std::move(label),
-                                 .color = std::move(color),
-                                 .profile = ProfileKey(created)});
-                profiles::OpenBrowserWindowForProfile(
-                    base::DoNothing(), /*always_create=*/true,
-                    /*is_new_profile=*/true,
-                    /*open_command_line_urls=*/false, created);
+                const std::string id =
+                    ClaimFirstSpace({.id = NewSpaceId(),
+                                     .name = std::move(label),
+                                     .color = std::move(color),
+                                     .profile = ProfileKey(created)});
+                // In the window in front, as any space; a window of its
+                // own only without one.
+                if (id.empty() || !SteadSidebarHost::OpenSpace(created, id)) {
+                  profiles::OpenBrowserWindowForProfile(
+                      base::DoNothing(), /*always_create=*/true,
+                      /*is_new_profile=*/true,
+                      /*open_command_line_urls=*/false, created);
+                }
               },
               label, color));
       return true;

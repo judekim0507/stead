@@ -8,21 +8,29 @@
 
 #include <stdint.h>
 
+#include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/stead/stead_sidebar_model.h"
+#include "chrome/browser/ui/views/stead/stead_spaces.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
 class BrowserWindowInterface;
+class Profile;
+namespace base {
+class FilePath;
+}
 #ifdef __OBJC__
 @class NSEvent;
 #else
@@ -110,6 +118,19 @@ class SteadSidebarHost : public TabStripModelObserver {
   // posted by the C trampoline; not for other callers.
   void HandleAction(std::string action, uint64_t tab_id, std::string value);
 
+  // Windows on different data that show as one (see stead_window_group.h).
+  //
+  // BrowserView::Show asks first: a window standing in for another shows in
+  // its place instead (true: don't show here), and one restored hidden
+  // stays so while another of its group shows.
+  bool HoldsShow();
+  // A space made with data of its own (`profile`, just created): the window
+  // in front turns to it with a new tab. False without such a window.
+  static bool OpenSpace(Profile* profile, const std::string& space);
+  // Before `path`'s data is deleted: its windows that are shown give their
+  // place to another of their group, which then stays open.
+  static void LeaveProfile(const base::FilePath& path);
+
  private:
   SteadSidebarHost(BrowserWindowInterface* browser, views::View* browser_view);
 
@@ -186,6 +207,36 @@ class SteadSidebarHost : public TabStripModelObserver {
   void MoveSpaceBy(const std::string& id, int delta);
   void DeleteSpace(const std::string& id);
 
+  // The spaces the dots list: every space whose data still exists.
+  static std::vector<SpaceInfo> ListedSpaces();
+  // Every live host; this window's group, the others in it, and the one of
+  // them with `profile`'s data (a ProfileKey).
+  static std::vector<SteadSidebarHost*>& Hosts();
+  std::vector<SteadSidebarHost*> Siblings() const;
+  SteadSidebarHost* Sibling(const std::string& profile) const;
+  static std::map<std::string, std::string> WindowData(
+      BrowserWindowInterface* browser);
+  std::string ProfileKeyHere() const;
+  bool OnScreen() const;
+  // Turns to `space` in this window's place: here, if it is on this
+  // window's data, else in the group's window for its data (made first if
+  // there is none), which takes this one's place. `new_tab` opens one there.
+  void TurnTo(const SpaceInfo& space, bool new_tab);
+  // Shows `space` here: its last tab, the nearest of its tabs, or blank.
+  void Present(const std::string& space);
+  // Takes `from`'s place on screen: its frame and sidebar, then shows while
+  // `from` hides. `new_tab` opens one once shown.
+  void ShowInPlaceOf(SteadSidebarHost* from, bool new_tab);
+  // A window of `profile`'s data for `space`, joining this one's group, to
+  // take this one's place.
+  void OpenSibling(Profile* profile, const std::string& space, bool new_tab);
+  // Off screen while a sibling shows `space`, which the shell stays on.
+  void Park(const std::string& space);
+  // The sidebar as `from` has it: docked or away, and its width.
+  void MatchLook(const SteadSidebarHost& from);
+  // The group and whether this window is the one shown, in the session.
+  void SaveGroup();
+
   const raw_ptr<BrowserWindowInterface> browser_;
   raw_ptr<views::View> browser_view_;
   raw_ptr<views::NativeViewHost> native_host_ = nullptr;
@@ -234,6 +285,23 @@ class SteadSidebarHost : public TabStripModelObserver {
   // Tabs that were the blank tab until something was opened in them: their
   // blank entry goes once the page commits, so Back doesn't lead to it.
   std::set<uint64_t> pruning_;
+
+  // This window's group (stead_window_group.h). Hidden while a sibling
+  // shows in its place; `away_` is the space that sibling shows.
+  std::string group_;
+  bool hidden_ = false;
+  std::string away_;
+  // Restored as not the shown one of its group: stays hidden if another is.
+  bool restored_hidden_ = false;
+  bool restored_shown_ = false;
+  bool ever_shown_ = false;
+  // Made to take `join_from_`'s place, showing `join_space_`.
+  base::WeakPtr<SteadSidebarHost> join_from_;
+  std::string join_space_;
+  bool join_new_tab_ = false;
+  bool joining_ = false;
+  // The width the shell takes from the next snapshot.
+  std::optional<int> give_width_;
 
   base::WeakPtrFactory<SteadSidebarHost> weak_factory_{this};
 };
