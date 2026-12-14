@@ -53,6 +53,7 @@
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
 #include "chrome/browser/ui/views/stead/stead_omnibox.h"
 #include "chrome/browser/ui/views/stead/stead_scheme.h"
+#include "chrome/browser/ui/views/stead/stead_universal.h"
 #include "chrome/browser/ui/views/stead/stead_web_store.h"
 #include "chrome/browser/ui/views/stead/stead_shell_library.h"
 #include "components/favicon/core/favicon_service.h"
@@ -832,6 +833,7 @@ std::unique_ptr<SteadSidebarHost> SteadSidebarHost::MaybeCreate(
     return nullptr;
   }
   NameUnnamedProfile();
+  StartUniversalSettings();
   auto host = base::WrapUnique(new SteadSidebarHost(browser, browser_view));
   host->Start();
   return host;

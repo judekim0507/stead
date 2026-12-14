@@ -52,6 +52,7 @@
 #include "chrome/browser/ui/singleton_tabs.h"
 #include "chrome/browser/ui/views/stead/stead_settings_section.h"
 #include "chrome/browser/ui/views/stead/stead_shell_verify.h"
+#include "chrome/browser/ui/views/stead/stead_universal.h"
 #include "ui/base/base_window.h"
 #include "url/gurl.h"
 
@@ -192,6 +193,7 @@ class SettingsController : public ProfileObserver {
   }
 
   void Show(const SettingsApi* api, Profile* profile, std::string_view page) {
+    StartUniversalSettings();
     api_ = api;
     // Settings look the same from every profile's window: opening it keeps
     // the profile on show. A link to a page (chrome://passwords) is about

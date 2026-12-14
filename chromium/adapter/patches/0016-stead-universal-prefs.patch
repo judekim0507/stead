@@ -1,0 +1,13 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -1779,6 +1779,10 @@
+ }
+ 
+ void RegisterLocalState(PrefRegistrySimple* registry) {
++  // Stead: the settings every profile shares, which Stead writes into each
++  // profile as it loads (chrome/browser/ui/views/stead/stead_universal.cc).
++  registry->RegisterDictionaryPref("stead.universal");
++
+   // Call outs to individual subsystems that register Local State (browser-wide)
+   // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
+   // keep this list alphabetized.

@@ -299,6 +299,7 @@ struct ToggleRow: View {
         Toggle(isOn: store.binding(path, key)) {
             Labelled(title: title, detail: detail)
         }
+        .accessibilityLabel(title)
     }
 }
 

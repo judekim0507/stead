@@ -53,6 +53,8 @@ source_set("stead") {
     "stead_settings_search.cc",
     "stead_settings_section.cc",
     "stead_settings_section.h",
+    "stead_universal.cc",
+    "stead_universal.h",
     "stead_settings_handlers.cc",
     "stead_settings_bookmarks.cc",
     "stead_settings_downloads.cc",
