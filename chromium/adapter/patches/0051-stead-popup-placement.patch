@@ -1,0 +1,32 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4199,6 +4199,29 @@
+             *bounds);
+     rect.set_origin(bounds->origin());
+ 
++    // Stead: a popup opened without a position (a sign-in's, say) is
++    // centered on the window it came from, not in the screen's top left
++    // corner, where Blink puts one with no left or top.
++    const BrowserWindowCreateParams& asked =
++        BrowserInitState::From(&*browser_)->create_params();
++    const gfx::Point asked_origin = asked.initial_bounds.origin();
++    if (asked.initial_origin_specified !=
++            BrowserWindowCreateParams::ValueSpecified::kSpecified &&
++        (asked_origin.IsOrigin() ||
++         asked_origin == display::Screen::Get()
++                             ->GetDisplayMatching(asked.initial_bounds)
++                             .work_area()
++                             .origin())) {
++      BrowserWindowInterface* const opener =
++          GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
++      if (opener && opener != browser_.get() && opener->GetWindow()) {
++        const gfx::Rect frame = opener->GetWindow()->GetBounds();
++        rect.set_origin(
++            gfx::Point(frame.x() + (frame.width() - rect.width()) / 2,
++                       frame.y() + (frame.height() - rect.height()) / 2));
++      }
++    }
++
+     // Set a default popup origin if the x/y coordinates are 0 and the original
+     // values were not known to be explicitly specified via window.open() in JS.
+     if (rect.origin().IsOrigin() &&
