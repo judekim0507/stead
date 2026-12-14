@@ -44,9 +44,6 @@ pub struct Snapshot {
     pub spaces: Vec<SpaceInfo>,
     #[serde(default)]
     pub space: String,
-    /// The sidebar's width to take, once: this window took another's place.
-    #[serde(default)]
-    pub width: Option<f32>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -56,10 +53,6 @@ pub struct SpaceInfo {
     /// One of the colors Chromium names; empty for gray.
     #[serde(default)]
     pub color: String,
-    /// On other data: Chromium shows it in another window, which takes this
-    /// one's place once the strip rests on it.
-    #[serde(default)]
-    pub foreign: bool,
 }
 
 #[derive(Deserialize)]

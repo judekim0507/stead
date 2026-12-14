@@ -48,21 +48,6 @@
    if (const auto* const controller =
            tabs::VerticalTabStripStateController::From(browser)) {
      command_storage_manager()->AppendRebuildCommand(
---- a/chrome/browser/ui/profiles/profile_picker.cc
-+++ b/chrome/browser/ui/profiles/profile_picker.cc
-@@ -167,6 +167,12 @@
- 
- // static
- StartupProfileMode ProfilePicker::GetStartupMode() {
-+  // Stead: profiles are spaces' data, all in one window; launching never
-+  // asks which to open. The last session's spaces come back instead.
-+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("stead-shell")) {
-+    return StartupProfileMode::kBrowserWindow;
-+  }
-+
-   AvailabilityOnStartup availability_on_startup = GetAvailabilityOnStartup();
- 
-   if (availability_on_startup == AvailabilityOnStartup::kDisabled) {
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -1668,6 +1668,14 @@

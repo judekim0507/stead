@@ -71,8 +71,6 @@ struct SpaceSnapshot {
   std::string id;
   std::string name;  // UTF-8.
   std::string color;  // A kSpaceColors name; empty for the first.
-  // On other data: it shows in another window of the group.
-  bool foreign = false;
 
   bool operator==(const SpaceSnapshot&) const = default;
 };
@@ -82,9 +80,6 @@ struct WindowSnapshot {
   // The window's spaces and the one it shows; none before they load.
   std::vector<SpaceSnapshot> spaces;
   std::string space;
-  // The sidebar's width, for the shell to take: once, when this window
-  // takes the place of another.
-  std::optional<int> width;
   uint64_t active = 0;
   // In strip order, only for multi-selection.
   std::vector<uint64_t> selected;

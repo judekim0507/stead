@@ -133,7 +133,7 @@ enum Page: String, CaseIterable, Identifiable {
              "workspace", "share data", "shared data", "separate", "reorder", "color"]
         case .profile:
             ["space", "rename space", "delete space", "color", "edit space", "profile",
-             "delete profile", "switch profile", "new window", "import", "other browsers"]
+             "delete profile", "switch profile", "switch space", "import", "other browsers"]
         }
     }
 

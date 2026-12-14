@@ -260,10 +260,10 @@ struct SpacePage: View {
                 ) { importing = true }
                 if let space {
                     ActionRow(
-                        title: "Open in a new window",
-                        detail: "Browse in \(name) beside this window.",
+                        title: "Switch to this space",
+                        detail: "Show \(name) in the current window.",
                         button: "Open"
-                    ) { store.command("profile_open", space.profile) }
+                    ) { store.command("space_open", ["id": space.id]) }
                 }
             }
             Section {
@@ -329,7 +329,7 @@ private struct DeleteSpace: ViewModifier {
             }
         } message: {
             if sharing.isEmpty {
-                Text("Its windows close, and its history, passwords, bookmarks and settings are erased from this Mac.")
+                Text("Its tabs close, and its history, passwords, bookmarks and settings are erased from this Mac.")
             } else {
                 Text("Its tabs move to \(sharing[0].name). Its data stays, shared with \(spaceNames(sharing)).")
             }

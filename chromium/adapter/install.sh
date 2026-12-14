@@ -40,6 +40,7 @@ fi
 
 dest="$src/chrome/browser/ui/views/stead"
 patches=("$here"/patches/*.patch)
+old_groups="$here/migrations/0018-stead-window-groups.patch"
 
 patch_state() {  # prints applied | clean | conflict
   if patch "${patch_flags[@]}" -R --dry-run < "$1" > /dev/null 2>&1; then
@@ -61,6 +62,23 @@ files_state() {
     echo stale
   fi
 }
+
+# The previous 0018 also patched BrowserView::Show and session restore.
+# Remove those hooks before replacing the adapter that implemented them.
+if [[ -f "$dest/stead_window_group.h" && ! -L "$dest" ]]; then
+  case "$mode" in
+    install|--uninstall)
+      case "$(patch_state "$old_groups")" in
+        applied) patch "${patch_flags[@]}" -R < "$old_groups" ;;
+        conflict)
+          echo "error: cannot remove old Stead window groups from $src" >&2
+          exit 1
+          ;;
+      esac
+      rm "$dest/stead_window_group.h"
+      ;;
+  esac
+fi
 
 case "$mode" in
   --check)

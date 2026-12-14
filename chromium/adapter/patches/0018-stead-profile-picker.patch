@@ -1,0 +1,15 @@
+--- a/chrome/browser/ui/profiles/profile_picker.cc
++++ b/chrome/browser/ui/profiles/profile_picker.cc
+@@ -167,6 +167,12 @@
+
+ // static
+ StartupProfileMode ProfilePicker::GetStartupMode() {
++  // Stead: profiles are spaces' data, all in one window; launching never
++  // asks which to open. The last session's spaces come back instead.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("stead-shell")) {
++    return StartupProfileMode::kBrowserWindow;
++  }
++
+   AvailabilityOnStartup availability_on_startup = GetAvailabilityOnStartup();
+
+   if (availability_on_startup == AvailabilityOnStartup::kDisabled) {

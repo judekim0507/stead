@@ -42,6 +42,30 @@ For the real shell, use `tools/stead-build.sh --open`. A packaged bundle opts in
 - The 44-point GPUI navigation row shares space with the Mac traffic lights. A transient AppKit editor sits over the GPUI address field. Submission uses Chromium's omnibox classifier. Page info anchors at the sliders.
 - The stock toolbar and tab strip stay out of layout. A failed mount restores the stock window. Content fullscreen removes the sidebar and page insets.
 
+## Spaces
+
+All spaces in a regular window use one `BrowserView` and one `TabStripModel`. Each tab's `WebContents` belongs to the Chromium profile chosen when its space was created. Sharing is opt-in. A tab using a different profile from the window keeps that profile alive. Navigation, autocomplete and extension tab access use the tab's browser context. Private windows stay within their own context.
+
+The window's profile owns session restore and recently closed tabs, including URLs from other spaces. Tabs carry both `stead.space` and `stead.profile` so restore can load the right profile before creating the page. Old `stead.group` windows import into one strip. A missing profile must never cause a URL to open using another space's data. The window's own profile must keep at least one space while the window is open.
+
+### Checking space isolation on macOS
+
+Start a separate instance with a fresh data directory. Use the same directory and flags for the restart check.
+
+```sh
+data=$(mktemp -d "${TMPDIR:-/tmp}/stead-spaces.XXXXXXXX")
+open -na "$PWD/target/Stead.app" --args --stead-shell --user-data-dir="$data" \
+  --use-mock-keychain --no-first-run --no-default-browser-check --restore-last-session
+# Once the test browser is running
+owner=$(readlink "$data/SingletonLock")
+pid=${owner##*-}
+```
+
+1. Open a local HTTP page in Personal and set a persistent cookie and local storage value. Use **+** to create Work. Leave sharing unchecked. Check that the same origin starts empty in Work, then set different values there.
+2. Create Shared from Settings and explicitly share Work's data. Check that Shared sees Work's values. Give each space a different page title. Save a dummy password in Work's settings and check that only Work and Shared list it.
+3. Switch by dot, trackpad swipe and Settings. Inspect the layer-zero browser window for the test PID with `CGWindowListCopyWindowInfo`. The window number should stay constant and onscreen throughout. Check that each space recovers its own tab selection.
+4. Open a link in a new tab, close and reopen it, then quit just the test instance and restart. Check cookies, history, tab membership and the selected space again. Delete the separate profile's last space and check that its tabs close without closing the window.
+
 ## Host lifecycle
 
 1. **Reserve.** The host reserves the strip at once, so a successful mount does not shift the page.

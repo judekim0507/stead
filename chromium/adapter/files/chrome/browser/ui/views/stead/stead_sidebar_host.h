@@ -118,18 +118,12 @@ class SteadSidebarHost : public TabStripModelObserver {
   // posted by the C trampoline; not for other callers.
   void HandleAction(std::string action, uint64_t tab_id, std::string value);
 
-  // Windows on different data that show as one (see stead_window_group.h).
-  //
-  // BrowserView::Show asks first: a window standing in for another shows in
-  // its place instead (true: don't show here), and one restored hidden
-  // stays so while another of its group shows.
-  bool HoldsShow();
-  // A space made with data of its own (`profile`, just created): the window
-  // in front turns to it with a new tab. False without such a window.
-  static bool OpenSpace(Profile* profile, const std::string& space);
-  // Before `path`'s data is deleted: its windows that are shown give their
-  // place to another of their group, which then stays open.
-  static void LeaveProfile(const base::FilePath& path);
+  // Settings operates on the front regular window, even while its own
+  // native window has focus.
+  static bool OpenSpace(const std::string& id, bool new_tab);
+  static bool OpenInProfile(Profile* profile, const GURL& url);
+  static bool OwnsWindow(const base::FilePath& path);
+  static bool LeaveProfile(const base::FilePath& path);
 
  private:
   SteadSidebarHost(BrowserWindowInterface* browser, views::View* browser_view);
@@ -182,8 +176,8 @@ class SteadSidebarHost : public TabStripModelObserver {
   void PlaceInSpace(content::WebContents* contents,
                     const std::string& space = std::string());
 
-  // A space with no tabs shows the window's blank tab, which is never
-  // listed. EnsureEmptyTab makes it if the window has none (and shows it
+  // A space with no tabs shows its profile's blank tab, which is never
+  // listed. EnsureEmptyTab makes it if needed (and shows it
   // when `show`); Settle, after Chromium picks a tab itself (closing one),
   // keeps the window in its space: on the nearest of its tabs, else blank.
   void EnsureEmptyTab(bool show);
@@ -198,7 +192,7 @@ class SteadSidebarHost : public TabStripModelObserver {
   // it shares another space's data; and a menu to edit, move or delete one.
   void NewSpace(double x, double y);
   // `share` is the profile path whose data it uses; empty for its own data
-  // (a new profile, in a new window).
+  // (a new profile).
   void CreateSpace(const std::string& name,
                    const std::string& color,
                    const std::string& share);
@@ -209,33 +203,16 @@ class SteadSidebarHost : public TabStripModelObserver {
 
   // The spaces the dots list: every space whose data still exists.
   static std::vector<SpaceInfo> ListedSpaces();
-  // Every live host; this window's group, the others in it, and the one of
-  // them with `profile`'s data (a ProfileKey).
   static std::vector<SteadSidebarHost*>& Hosts();
-  std::vector<SteadSidebarHost*> Siblings() const;
-  SteadSidebarHost* Sibling(const std::string& profile) const;
-  static std::map<std::string, std::string> WindowData(
-      BrowserWindowInterface* browser);
-  std::string ProfileKeyHere() const;
-  bool OnScreen() const;
-  // Turns to `space` in this window's place: here, if it is on this
-  // window's data, else in the group's window for its data (made first if
-  // there is none), which takes this one's place. `new_tab` opens one there.
-  void TurnTo(const SpaceInfo& space, bool new_tab);
-  // Shows `space` here: its last tab, the nearest of its tabs, or blank.
-  void Present(const std::string& space);
-  // Takes `from`'s place on screen: its frame and sidebar, then shows while
-  // `from` hides. `new_tab` opens one once shown.
-  void ShowInPlaceOf(SteadSidebarHost* from, bool new_tab);
-  // A window of `profile`'s data for `space`, joining this one's group, to
-  // take this one's place.
-  void OpenSibling(Profile* profile, const std::string& space, bool new_tab);
-  // Off screen while a sibling shows `space`, which the shell stays on.
-  void Park(const std::string& space);
-  // The sidebar as `from` has it: docked or away, and its width.
-  void MatchLook(const SteadSidebarHost& from);
-  // The group and whether this window is the one shown, in the session.
-  void SaveGroup();
+  static SteadSidebarHost* Front();
+  void TurnTo(const SpaceInfo& space, bool new_tab, uint64_t selected = 0);
+  void Present(Profile* profile, const std::string& space, bool new_tab,
+               uint64_t selected);
+  void AddPage(Profile* profile, const GURL& url, bool foreground, bool blank);
+  void FollowTab(content::WebContents* contents, bool restoring = false);
+  Profile* CurrentProfile() const;
+  std::string SpaceForTab(content::WebContents* contents) const;
+  void ResetSuggestions();
 
   const raw_ptr<BrowserWindowInterface> browser_;
   raw_ptr<views::View> browser_view_;
@@ -279,29 +256,15 @@ class SteadSidebarHost : public TabStripModelObserver {
   std::string space_;
   // Local State's spaces, for their names, colors and order.
   PrefChangeRegistrar spaces_prefs_;
-  // While the blank tab is being added: the inserted tab is it.
-  bool making_empty_ = false;
   bool settle_scheduled_ = false;
   // Tabs that were the blank tab until something was opened in them: their
   // blank entry goes once the page commits, so Back doesn't lead to it.
   std::set<uint64_t> pruning_;
 
-  // This window's group (stead_window_group.h). Hidden while a sibling
-  // shows in its place; `away_` is the space that sibling shows.
-  std::string group_;
-  bool hidden_ = false;
-  std::string away_;
-  // Restored as not the shown one of its group: stays hidden if another is.
-  bool restored_hidden_ = false;
-  bool restored_shown_ = false;
-  bool ever_shown_ = false;
-  // Made to take `join_from_`'s place, showing `join_space_`.
-  base::WeakPtr<SteadSidebarHost> join_from_;
-  std::string join_space_;
-  bool join_new_tab_ = false;
-  bool joining_ = false;
-  // The width the shell takes from the next snapshot.
-  std::optional<int> give_width_;
+  // Only the most recent turn can finish loading an unopened profile.
+  uint64_t turn_ = 0;
+  // A blank page, too, must belong to the right BrowserContext.
+  base::WeakPtr<Profile> current_profile_;
 
   base::WeakPtrFactory<SteadSidebarHost> weak_factory_{this};
 };

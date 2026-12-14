@@ -133,7 +133,7 @@ extension SettingEntry {
         e(.spaces, "Reorder spaces", "Drag a space, or use its menu.", ["move space", "order", "sort spaces", "rearrange"]),
         e(.profile, "Color", "Each space’s dot in the sidebar.", ["colour", "space color", "tint", "dot", "edit space", "rename space"]),
         e(.profile, "Delete space", "Spaces that share its data keep it; the last one takes it along.", ["remove space", "delete profile", "remove profile"]),
-        e(.profile, "Open in a new window", "Browse in a space beside this window.", ["new window", "switch profile", "switch space"]),
+        e(.profile, "Switch to this space", "Show this space in the current window.", ["open space", "switch profile", "switch space"]),
         e(.profile, "Import browsing data", "Bookmarks, history and passwords from Chrome, Arc, Safari and other browsers.", ["import", "migrate", "transfer", "switch from chrome", "other browsers", "bring over bookmarks"]),
 
         // Appearance

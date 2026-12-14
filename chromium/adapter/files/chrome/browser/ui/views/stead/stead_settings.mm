@@ -11,6 +11,7 @@
 
 #include "chrome/browser/ui/views/stead/stead_sidebar_host.h"
 #include "chrome/browser/ui/views/stead/stead_settings.h"
+#include "chrome/browser/ui/views/stead/stead_spaces.h"
 
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
@@ -392,6 +393,9 @@ class SettingsController : public ProfileObserver {
       if (!MayOpen(url)) {
         return true;
       }
+      if (SteadSidebarHost::OpenInProfile(profile_, url)) {
+        return true;
+      }
       if (BrowserWindowInterface* browser = FindBrowser(profile_)) {
         ShowSingletonTab(browser, url);
         browser->GetWindow()->Activate();
@@ -456,6 +460,10 @@ class SettingsController : public ProfileObserver {
   // the profile's sections go with it.
   void DeleteShown(base::DictValue& reply) {
     const base::FilePath doomed = profile_->GetPath();
+    if (SteadSidebarHost::OwnsWindow(doomed)) {
+      settings::Fail(reply, "This window uses that data. Keep at least one space on it.");
+      return;
+    }
     ProfileAttributesStorage& storage =
         g_browser_process->profile_manager()->GetProfileAttributesStorage();
     std::optional<base::FilePath> other;
@@ -473,7 +481,9 @@ class SettingsController : public ProfileObserver {
     }
     View(*other, base::BindOnce(
                      [](base::FilePath doomed) {
-                       SteadSidebarHost::LeaveProfile(doomed);
+                       if (!SteadSidebarHost::LeaveProfile(doomed)) {
+                         return;
+                       }
                        g_browser_process->profile_manager()
                            ->GetDeleteProfileHelper()
                            .MaybeScheduleProfileForDeletion(
@@ -495,7 +505,7 @@ class SettingsController : public ProfileObserver {
 }  // namespace
 
 void ShowSteadSettings(BrowserWindowInterface* browser, std::string_view page) {
-  ShowSteadSettings(browser->GetProfile(), page);
+  ShowSteadSettings(NavigationProfile(browser, nullptr), page);
 }
 
 namespace {

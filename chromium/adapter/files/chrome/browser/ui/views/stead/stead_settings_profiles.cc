@@ -140,43 +140,19 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
     if (name.starts_with("space_")) {
       return SpaceCommand(name, value, reply);
     }
-    if (name == "profile_open" && value.is_string()) {
-      profiles::SwitchToProfile(base::FilePath::FromUTF8Unsafe(value.GetString()),
-                                /*always_create=*/false);
-    } else if (name == "profile_add" && value.is_dict()) {
-      const std::string* label = value.GetDict().FindString("name");
-      const std::optional<int> avatar = value.GetDict().FindInt("avatar");
-      std::u16string name16 = base::UTF8ToUTF16(
-          label ? base::TrimWhitespaceASCII(*label, base::TRIM_ALL)
-                : std::string_view());
-      if (name16.empty()) {
-        Fail(reply, "Give the profile a name.");
-        return true;
-      }
-      const size_t icon =
-          avatar && profiles::IsDefaultAvatarIconIndex(*avatar)
-              ? static_cast<size_t>(*avatar)
-              : profiles::GetPlaceholderAvatarIndex();
-      ProfileManager::CreateMultiProfileAsync(
-          name16, icon, /*is_hidden=*/false,
-          base::BindOnce([](Profile* created) {
-            if (created) {
-              profiles::OpenBrowserWindowForProfile(
-                  base::DoNothing(), /*always_create=*/true,
-                  /*is_new_profile=*/true, /*open_command_line_urls=*/false,
-                  created);
-            }
-          }));
-    } else if (name == "profile_delete" && value.is_string()) {
+    if (name == "profile_delete" && value.is_string()) {
       const base::FilePath path =
           base::FilePath::FromUTF8Unsafe(value.GetString());
       // This window belongs to the current profile; it can't remove itself.
       if (path == profile()->GetPath() ||
           !Storage().GetProfileAttributesWithPath(path)) {
-        Fail(reply, "Open Settings from another space’s window to delete this one and its data.");
+        Fail(reply, "That space’s data is unavailable.");
         return true;
       }
-      SteadSidebarHost::LeaveProfile(path);
+      if (!SteadSidebarHost::LeaveProfile(path)) {
+        Fail(reply, "The browser is still using this data. Keep at least one space on it.");
+        return true;
+      }
       g_browser_process->profile_manager()
           ->GetDeleteProfileHelper()
           .MaybeScheduleProfileForDeletion(
@@ -211,10 +187,12 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
           Fail(reply, "That space's data is gone.");
           return true;
         }
-        AddSpace({.id = NewSpaceId(),
+        const std::string space_id = NewSpaceId();
+        AddSpace({.id = space_id,
                   .name = label,
                   .color = color,
                   .profile = KeyOfPath(path)});
+        SteadSidebarHost::OpenSpace(space_id, /*new_tab=*/true);
         return true;
       }
       ProfileManager::CreateMultiProfileAsync(
@@ -232,7 +210,7 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
                                      .profile = ProfileKey(created)});
                 // In the window in front, as any space; a window of its
                 // own only without one.
-                if (id.empty() || !SteadSidebarHost::OpenSpace(created, id)) {
+                if (!id.empty() && !SteadSidebarHost::OpenSpace(id, true)) {
                   profiles::OpenBrowserWindowForProfile(
                       base::DoNothing(), /*always_create=*/true,
                       /*is_new_profile=*/true,
@@ -251,7 +229,11 @@ class Profiles : public Section, public ProfileAttributesStorageObserver {
       Fail(reply, "That space is gone.");
       return true;
     }
-    if (name == "space_update") {
+    if (name == "space_open") {
+      if (!SteadSidebarHost::OpenSpace(*id, /*new_tab=*/false)) {
+        Fail(reply, "Open a browser window first.");
+      }
+    } else if (name == "space_update") {
       SpaceInfo space = *it;
       if (dict->Find("name")) {
         space.name = Trimmed(dict->FindString("name"));

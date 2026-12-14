@@ -1,0 +1,641 @@
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/ui/views/stead/stead_settings_redirect.h"
+@@ -573,6 +574,7 @@
+
+ std::unique_ptr<content::WebContents> CreateTargetContents(
+     const NavigateParams& params,
++    Profile* target_profile,
+     const GURL& url) {
+   // Always create the new WebContents in a new SiteInstance (and therefore a
+   // new BrowsingInstance), *unless* there's a |params.opener|.
+@@ -587,10 +589,10 @@
+   scoped_refptr<content::SiteInstance> initial_site_instance_for_new_contents =
+       params.opener ? params.opener->GetSiteInstance()
+                     : tab_util::GetSiteInstanceForNewTab(
+-                          params.browser->GetProfile(), url);
++                          target_profile, url);
+
+   WebContents::CreateParams create_params(
+-      params.browser->GetProfile(), initial_site_instance_for_new_contents);
++      target_profile, initial_site_instance_for_new_contents);
+   create_params.main_frame_name = params.frame_name;
+   if (params.opener) {
+     create_params.opener_id = params.opener->GetGlobalId();
+@@ -683,7 +685,8 @@
+   CHECK(params);
+   BrowserWindowInterface* source_browser = params->browser;
+   if (source_browser) {
+-    params->initiating_profile = source_browser->GetProfile();
++    params->initiating_profile =
++        stead::NavigationProfile(source_browser, params->source_contents);
+   }
+   DCHECK(params->initiating_profile);
+
+@@ -976,7 +979,12 @@
+
+   // Navigate() must not return early after this point.
+
+-  if (GetSourceProfile(params) != params->browser->GetProfile()) {
++  // The shell window owns the strip, but a tab inherits the profile of
++  // its source. A different target browser (e.g. incognito) still wins.
++  Profile* target_profile = params->browser == source_browser
++                                ? params->initiating_profile.get()
++                                : params->browser->GetProfile();
++  if (GetSourceProfile(params) != target_profile) {
+     // A tab is being opened from a link from a different profile, we must reset
+     // source information that may cause state to be shared.
+     params->opener = nullptr;
+@@ -1056,7 +1064,7 @@
+       if (params->disposition !=
+           ui::mojom::WindowOpenDisposition::kCurrentTab) {
+         tab_to_insert = std::make_unique<tabs::TabModel>(
+-            CreateTargetContents(*params, params->url),
++            CreateTargetContents(*params, target_profile, params->url),
+             params->browser->GetTabStripModel());
+         if (params->source_contents &&
+             ((params->tabstrip_add_types & AddTabTypes::ADD_INHERIT_OPENER) ||
+@@ -1066,7 +1074,7 @@
+         }
+         contents_to_navigate_or_insert = tab_to_insert->GetContents();
+
+-        apps::SetAppIdForWebContents(params->browser->GetProfile(),
++        apps::SetAppIdForWebContents(target_profile,
+                                      contents_to_navigate_or_insert,
+                                      params->app_id);
+ #if BUILDFLAG(ENABLE_CAPTIVE_PORTAL_DETECTION)
+--- a/chrome/browser/ui/navigator/browser_navigator_params_utils.cc
++++ b/chrome/browser/ui/navigator/browser_navigator_params_utils.cc
+@@ -160,7 +160,8 @@
+     }
+
+     content::WebContents* tab = tab_interface->GetContents();
+-    if (!tab) {
++    if (!tab || (params.initiating_profile &&
++                 tab->GetBrowserContext() != params.initiating_profile)) {
+       continue;
+     }
+
+--- a/chrome/browser/ui/sessions/session_service_browser_helper.cc
++++ b/chrome/browser/ui/sessions/session_service_browser_helper.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/sessions/session_service_browser_helper.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #include "base/check_deref.h"
+ #include "base/time/time.h"
+@@ -112,6 +113,7 @@
+   switch (change.type()) {
+     case TabStripModelChange::kInserted: {
+       for (const auto& contents : change.GetInsert()->contents) {
++        stead::BindTabToWindow(contents.contents, &*profile_);
+         sessions::SessionTabHelper::FromWebContents(contents.contents)
+             ->SetWindowID(session_id_);
+
+@@ -159,6 +161,7 @@
+         session_service->TabClosing(replace->old_contents);
+       }
+
++      stead::BindTabToWindow(replace->new_contents, &*profile_);
+       // Insert new session logic:
+       sessions::SessionTabHelper::FromWebContents(replace->new_contents)
+           ->SetWindowID(session_id_);
+--- a/chrome/browser/sessions/session_tab_helper_factory.cc
++++ b/chrome/browser/sessions/session_tab_helper_factory.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "components/sessions/content/session_tab_helper.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #include "chrome/browser/buildflags.h"
+ #include "chrome/common/buildflags.h"
+@@ -33,7 +34,7 @@
+         Profile::FromBrowserContext(web_contents->GetBrowserContext()));
+   }
+   return SessionServiceFactory::GetForProfile(
+-      Profile::FromBrowserContext(web_contents->GetBrowserContext()));
++      stead::SessionProfile(web_contents));
+ }
+ #endif
+
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -24,6 +24,7 @@
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+ #include "chrome/browser/sessions/session_service_base_observer.h"
+ #include "chrome/browser/sessions/session_service_log.h"
+ #include "chrome/browser/sessions/session_service_utils.h"
+@@ -281,6 +282,12 @@
+   if (!ShouldTrackChangesToWindow(session_tab_helper->window_id())) {
+     return;
+   }
++  if (contents->GetBrowserContext() != profile()) {
++    ScheduleCommand(sessions::CreateAddTabExtraDataCommand(
++        session_tab_helper->session_id(),
++        stead::kProfileExtraDataKey,
++        stead::ProfileKey(Profile::FromBrowserContext(contents->GetBrowserContext()))));
++  }
+   SetTabWindow(session_tab_helper->window_id(),
+                session_tab_helper->session_id());
+   std::string app_id = apps::GetAppIdForWebContents(contents);
+@@ -678,3 +685,10 @@
+         sessions::CreatePinnedStateCommand(session_id, true));
+   }
++
++  if (tab->GetBrowserContext() != profile()) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(
++            session_id, stead::kProfileExtraDataKey,
++            stead::ProfileKey(Profile::FromBrowserContext(tab->GetBrowserContext()))));
++  }
+
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/browser_live_tab_context.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #include <algorithm>
+ #include <memory>
+@@ -201,6 +202,10 @@
+   std::map<std::string, std::string> extra_data;
+   tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(index);
+
++  if (tab->GetContents()->GetBrowserContext() != browser_->GetProfile()) {
++    extra_data[stead::kProfileExtraDataKey] = stead::ProfileKey(
++        Profile::FromBrowserContext(tab->GetContents()->GetBrowserContext()));
++  }
+   glic::PopulateGlicExtraData(tab, &extra_data);
+   // Stead: a reopened tab returns to its space.
+   if (std::string space = stead::SpaceOf(tab->GetContents()); !space.empty()) {
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/browser_tabrestore.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #include <map>
+ #include <memory>
+@@ -64,6 +65,12 @@
+     const std::map<std::string, std::string>& extra_data,
+     bool initially_hidden,
+     bool from_session_restore) {
++  Profile* profile = stead::RestoreProfile(browser->GetProfile(), extra_data);
++  if (!profile) {
++    // A recently closed tab can outlive deletion of its space's profile.
++    // Never replay its navigation in a different context.
++    return WebContents::Create(WebContents::CreateParams(browser->GetProfile()));
++  }
+   // TODO(ajwong): Remove the temporary session_storage_namespace_map when
+   // we teach session restore to understand that one tab can have multiple
+   // SessionStorageNamespaceHandle objects. Also remove the
+@@ -71,8 +78,8 @@
+   // assign into the map.
+   content::SessionStorageNamespaceHandleMap session_storage_namespace_map =
+       content::CreateMapWithDefaultSessionStorageNamespace(
+-          browser->GetProfile(), session_storage_namespace);
+-  WebContents::CreateParams create_params(browser->GetProfile());
++          profile, session_storage_namespace);
++  WebContents::CreateParams create_params(profile);
+   create_params.initially_hidden = initially_hidden;
+   create_params.desired_renderer_state =
+       WebContents::CreateParams::kNoRendererProcess;
+@@ -81,7 +88,7 @@
+   std::unique_ptr<WebContents> web_contents =
+       WebContents::CreateWithSessionStorage(create_params,
+                                             session_storage_namespace_map);
+-  apps::SetAppIdForWebContents(browser->GetProfile(), web_contents.get(),
++  apps::SetAppIdForWebContents(profile, web_contents.get(),
+                                extension_app_id);
+
+   glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);
+@@ -93,7 +100,7 @@
+
+   std::vector<std::unique_ptr<NavigationEntry>> entries =
+       ContentSerializedNavigationBuilder::ToNavigationEntries(
+-          navigations, browser->GetProfile());
++          navigations, profile);
+
+   blink::UserAgentOverride ua_override;
+   ua_override.ua_string_override = user_agent_override.ua_string_override;
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/sessions/session_restore.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
+
+ #include <stddef.h>
+
+@@ -880,8 +882,28 @@
+         counts->app_windows++;
+       }
+
+-      if (is_first_window && is_normal_window &&
+-          ShouldRestoreToExistingBrowser()) {
++      // Older Stead sessions saved a separate window per profile. Import
++      // each group into the first strip restored for it. New sessions only
++      // carry the profile on individual tabs.
++      static base::NoDestructor<
++          std::map<std::string, base::WeakPtr<BrowserWindowInterface>>>
++          imported;
++      const auto group = window->extra_data.find("stead.group");
++      const bool importing =
++          is_normal_window && profile_->IsRegularProfile() &&
++          group != window->extra_data.end() && !group->second.empty() &&
++          stead::IsSteadShellRequested();
++      if (importing) {
++        browser = (*imported)[group->second].get();
++      }
++      const bool append = browser && !browser->IsDeleteScheduled();
++      if (append) {
++        for (auto& tab : window->tabs) {
++          tab->extra_data[stead::kProfileExtraDataKey] =
++              stead::ProfileKey(profile_);
++        }
++      } else if (is_first_window && is_normal_window &&
++                 ShouldRestoreToExistingBrowser()) {
+         // The first set of tabs is added to the existing browser.
+         browser = browser_;
+       } else {
+@@ -918,6 +940,10 @@
+ #endif
+       }
+
++      if (importing && !append) {
++        (*imported)[group->second] = browser->GetWeakPtr();
++      }
++
+       // 2. Track TYPE_NORMAL browsers.
+       if (is_normal_window) {
+         has_normal_browser = true;
+@@ -954,7 +980,7 @@
+       base::flat_map<tab_groups::TabGroupId, tab_groups::TabGroupId>
+           new_group_ids;
+
+-      bool did_show_browser = false;
++      bool did_show_browser = append;
+       RestoreTabsToBrowser(*window, browser, initial_tab_count,
+                            browser == browser_to_activate, restored_tabs,
+                            &new_group_ids, did_show_browser);
+@@ -1109,8 +1135,12 @@
+
+       // Loads are scheduled for each restored tab unless the tab is going to
+       // be selected as ShowBrowser() will load the selected tab.
+-      bool is_selected_tab =
+-          (initial_tab_count == 0) && (i == selected_tab_index);
++      const auto shown = window.extra_data.find("stead.shown");
++      const bool select_import = shown != window.extra_data.end() &&
++                                 shown->second == "1" &&
++                                 browser->GetProfile() != profile_;
++      bool is_selected_tab = (initial_tab_count == 0 || select_import) &&
++                             (i == selected_tab_index);
+
+       // Convert the last active time because WebContents needs a TimeTicks.
+       const base::TimeTicks last_active_time_ticks =
+@@ -1176,9 +1206,10 @@
+     // Associate sessionStorage (if any) to the restored tab.
+     scoped_refptr<content::SessionStorageNamespaceHandle>
+         session_storage_namespace;
+-    if (!tab.session_storage_persistent_id.empty()) {
++    Profile* tab_profile = stead::RestoreProfile(profile_, tab.extra_data);
++    if (tab_profile && !tab.session_storage_persistent_id.empty()) {
+       session_storage_namespace =
+-          profile_->GetDefaultStoragePartition()
++          tab_profile->GetDefaultStoragePartition()
+               ->GetDOMStorageContext()
+               ->RecreateSessionStorage(tab.session_storage_persistent_id);
+     }
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/extensions/api/tabs/tabs_api.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
+
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -683,11 +685,15 @@
+   // First, check if the profile matches.
+   Profile* candidate_profile = candidate_browser->GetProfile();
+   Profile* profile = Profile::FromBrowserContext(browser_context());
+-  if (!profile->IsSameOrParent(candidate_profile)) {
+-    return false;
+-  }
+-  if (!include_incognito_information() && profile != candidate_profile) {
+-    return false;
++  // A Stead window can contain tabs of several regular profiles.
++  // MatchesTab checks the actual context, including private browsing.
++  if (candidate_browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
++      !candidate_profile->IsRegularProfile() || !profile->IsRegularProfile() ||
++      !stead::IsSteadShellRequested()) {
++    if (!profile->IsSameOrParent(candidate_profile) ||
++        (!include_incognito_information() && profile != candidate_profile)) {
++      return false;
++    }
+   }
+
+   if (!candidate_browser->GetWindow()) {
+@@ -741,6 +747,14 @@
+   content::WebContents* web_contents = candidate_tab->GetContents();
+
+   if (!web_contents) {
++    return false;
++  }
++
++  Profile* profile = Profile::FromBrowserContext(browser_context());
++  Profile* owner =
++      Profile::FromBrowserContext(web_contents->GetBrowserContext());
++  if (owner != profile && !(include_incognito_information() &&
++                            profile->IsSameOrParent(owner))) {
+     return false;
+   }
+
+@@ -1360,6 +1374,11 @@
+
+     ::tabs::TabInterface* tab = tab_list->GetTab(index);
+     CHECK(tab);
++    if (tab->GetContents()->GetBrowserContext() !=
++        stead::NavigationProfile(browser, nullptr)) {
++      return RespondNow(Error(ErrorUtils::FormatErrorMessage(
++          kTabIndexNotFoundError, base::NumberToString(index))));
++    }
+     tabs.insert(tab->GetHandle());
+
+     // Extend selection for any split tabs.
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #include <stddef.h>
+
+@@ -649,13 +650,16 @@
+   for (WindowController* window : *WindowControllerList::GetInstance()) {
+     bool is_alive = !window->GetBrowserWindowInterface() ||
+                     !window->GetBrowserWindowInterface()->IsDeleteScheduled();
+-    bool profile_matches =
+-        window->profile() == profile || window->profile() == incognito_profile;
+-    if (!is_alive || !profile_matches) {
++    if (!is_alive) {
+       continue;
+     }
+     for (int i = 0; i < window->GetTabCount(); ++i) {
+       WebContents* target_contents = window->GetWebContentsAt(i);
++      if (!target_contents ||
++          (target_contents->GetBrowserContext() != profile &&
++           target_contents->GetBrowserContext() != incognito_profile)) {
++        continue;
++      }
+       if (sessions::SessionTabHelper::IdForTab(target_contents).id() ==
+           tab_id) {
+         if (out_window) {
+@@ -1030,7 +1034,7 @@
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+       [profile, incognito_profile,
+        &active_contents](BrowserWindowInterface* browser) {
+-        const Profile* browser_profile = browser->GetProfile();
++        const Profile* browser_profile = stead::NavigationProfile(browser, nullptr);
+         if (browser_profile == profile ||
+             browser_profile == incognito_profile) {
+           TabListInterface* tab_list = TabListInterface::From(browser);
+--- a/chrome/browser/extensions/api/tabs/windows_util.cc
++++ b/chrome/browser/extensions/api/tabs/windows_util.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/extensions/api/tabs/windows_util.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #include <string>
+ #include <vector>
+@@ -42,7 +43,8 @@
+   if (window_id == extension_misc::kCurrentWindowId) {
+     // If there is a window controller associated with this extension, use that.
+     if (extensions::WindowController* window_controller =
+-            function->dispatcher()->GetExtensionWindowController()) {
++            function->dispatcher()->GetExtensionWindowController();
++        window_controller && CanOperateOnWindow(function, window_controller, filter)) {
+       *out_controller = window_controller;
+       return true;
+     }
+@@ -88,7 +90,11 @@
+     return false;
+   }
+
+-  if (function->browser_context() == controller->profile()) {
++  Profile* owner = controller->profile();
++  if (auto* browser = controller->GetBrowser()) {
++    owner = stead::NavigationProfile(browser, nullptr);
++  }
++  if (function->browser_context() == owner) {
+     return true;
+   }
+
+@@ -99,7 +105,7 @@
+   Profile* profile = Profile::FromBrowserContext(function->browser_context());
+   return profile->HasPrimaryOTRProfile() &&
+          profile->GetPrimaryOTRProfile(/*create_if_needed=*/true) ==
+-             controller->profile();
++             owner;
+ }
+
+ IncognitoResult ShouldOpenIncognitoWindow(Profile* profile,
+--- a/chrome/browser/extensions/browser_extension_window_controller.cc
++++ b/chrome/browser/extensions/browser_extension_window_controller.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #include <optional>
+ #include <string>
+@@ -253,6 +254,7 @@
+     mojom::ContextType context) const {
+   base::ListValue tab_list;
+   const int tab_count = tab_list_->GetTabCount();
++  auto* owner = stead::NavigationProfile(&browser_.get(), nullptr);
+
+   for (int i = 0; i < tab_count; ++i) {
+     tabs::TabInterface* tab = tab_list_->GetTab(i);
+@@ -261,6 +263,9 @@
+       continue;
+     }
+     content::WebContents* web_contents = tab->GetContents();
++    if (web_contents && web_contents->GetBrowserContext() != owner) {
++      continue;
++    }
+
+ #if BUILDFLAG(IS_ANDROID)
+     // TODO(http://crbug.com/453008083): Remove feature flags
+--- a/chrome/browser/extensions/chrome_extension_function_details.cc
++++ b/chrome/browser/extensions/chrome_extension_function_details.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
+ #include "chrome/browser/extensions/window_controller.h"
+@@ -45,7 +46,9 @@
+       // otherwise fall through to finding another one.
+       BrowserWindowInterface* bwi =
+           window_controller->GetBrowserWindowInterface();
+-      if (!bwi || !bwi->IsDeleteScheduled()) {
++      if (!bwi || (!bwi->IsDeleteScheduled() &&
++                   stead::NavigationProfile(bwi, nullptr) ==
++                       function_->browser_context())) {
+         return window_controller;
+       }
+     }
+@@ -61,9 +64,10 @@
+   WindowController* window_controller = nullptr;
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+       [&](BrowserWindowInterface* browser) {
+-        if (browser->GetProfile() == profile ||
++        auto* owner = stead::NavigationProfile(browser, nullptr);
++        if (owner == profile ||
+             (function_->include_incognito_information() &&
+-             browser->GetProfile()->GetOriginalProfile() == profile)) {
++             owner->GetOriginalProfile() == profile)) {
+           window_controller = BrowserExtensionWindowController::From(browser);
+           return false;  // Stop iterating.
+         }
+--- a/chrome/browser/extensions/browser_window_util.cc
++++ b/chrome/browser/extensions/browser_window_util.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/extensions/browser_window_util.h"
++#include "chrome/browser/ui/views/stead/stead_spaces.h"
+
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -25,9 +26,10 @@
+                           bool include_incognito_or_parent,
+                           bool restrict_to_normal_browsers,
+                           bool restrict_to_current_workspace) {
+-  if (browser.GetProfile() != &profile) {
++  auto* owner = stead::NavigationProfile(&browser, nullptr);
++  if (owner != &profile) {
+     if (!include_incognito_or_parent ||
+-        !profile.IsSameOrParent(browser.GetProfile())) {
++        !profile.IsSameOrParent(owner)) {
+       return false;
+     }
+   }
+--- a/chrome/browser/ui/views/tabs/tab_container.cc
++++ b/chrome/browser/ui/views/tabs/tab_container.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/views/tabs/tab_container.h"
++
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "components/tabs/public/tab_interface.h"
+
+ #include <algorithm>
+ #include <memory>
+@@ -229,9 +232,13 @@
+
+   MarkZOrderCacheDirty();
+
+-  if (controller_->IsBrowserClosing()) {
+-    // If all tabs are closing, we should not animated to tab close, but instead
+-    // immediately close tabs.
++  // A Stead tab can own the last reference to its profile. Destroy the
++  // native tab and its profile-bound controllers before the WebContents
++  // releases that reference. The visible sidebar animates the close.
++  auto* browser = tab_slot_controller_->GetBrowserWindowInterface();
++  auto* closing = tab->tab_handle().Get();
++  if (controller_->IsBrowserClosing() ||
++      (browser && closing && closing->GetProfile() != browser->GetProfile())) {
+     OnTabCloseAnimationCompleted(tab);
+   } else {
+     StartRemoveTabAnimation(tab, model_index);
+--- a/chrome/browser/autocomplete/tab_matcher_desktop.cc
++++ b/chrome/browser/autocomplete/tab_matcher_desktop.cc
+@@ -106,15 +106,12 @@
+
+   std::vector<content::WebContents*> all_tabs;
+   for (BrowserWindowInterface* bwi : GetAllBrowserWindowInterfaces()) {
+-    if (profile_ != bwi->GetProfile()) {
+-      // Only look at the same profile (and anonymity level).
+-      continue;
+-    }
+-
+     TabStripModel* const tab_strip_model = bwi->GetTabStripModel();
+     for (int i = 0; i < tab_strip_model->count(); ++i) {
+       auto* web_contents = tab_strip_model->GetWebContentsAt(i);
+-      if (web_contents != active_tab || !exclude_active_tab) {
++      // In Stead, tabs in the same window can have different profiles.
++      if (web_contents && web_contents->GetBrowserContext() == profile_ &&
++          (web_contents != active_tab || !exclude_active_tab)) {
+         all_tabs.push_back(web_contents);
+       }
+     }
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/extensions/api/tabs/tabs_event_router.h"
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
+
+ #include <algorithm>
+ #include <memory>
+@@ -395,7 +396,13 @@
+     scoped_refptr<const EventArgs> args,
+     EventRouter::UserGestureState user_gesture) {
+   EventRouter* event_router = EventRouter::Get(profile);
+-  if (!profile_->IsSameOrParent(profile) || !event_router) {
++  // The window's router observes the strip. A tab from another regular
++  // Stead profile delivers events through that profile's EventRouter,
++  // just like onCreated and onUpdated.
++  if (!event_router ||
++      (!profile_->IsSameOrParent(profile) &&
++       !(profile_->IsRegularProfile() && profile->IsRegularProfile() &&
++         stead::IsSteadShellRequested()))) {
+     return;
+   }
+
+@@ -594,9 +601,11 @@
+           ExtensionTabUtil::GetWindowIdOfTab(web_contents);
+     }
+
+-    int tab_id = ExtensionTabUtil::GetTabId(web_contents);
+-    highlight_info.tab_ids.push_back(tab_id);
++    if (web_contents->GetBrowserContext() == profile) {
++      highlight_info.tab_ids.push_back(
++          ExtensionTabUtil::GetTabId(web_contents));
++    }
+   }
+   CHECK(profile);
+
+   auto args = base::MakeRefCounted<EventArgs>(

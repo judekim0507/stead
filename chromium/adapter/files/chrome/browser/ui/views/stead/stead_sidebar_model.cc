@@ -107,18 +107,10 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
       AppendString("name", space.name, &out);
       out.push_back(',');
       AppendString("color", space.color, &out);
-      if (space.foreign) {
-        out.push_back(',');
-        AppendBool("foreign", true, &out);
-      }
       out.push_back('}');
     }
     out.append("],");
     AppendString("space", snapshot.space, &out);
-  }
-  if (snapshot.width) {
-    out.append(",\"width\":");
-    out.append(base::NumberToString(*snapshot.width));
   }
   if (snapshot.insecure) {
     out.push_back(',');

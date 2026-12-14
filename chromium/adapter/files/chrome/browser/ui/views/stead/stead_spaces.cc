@@ -14,12 +14,17 @@
 #include "base/uuid.h"
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/stead/stead_shell_library.h"
 #include "chrome/browser/ui/views/stead/stead_space_tag.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -253,6 +258,86 @@ bool MoveSpace(std::string_view id, size_t index) {
   return true;
 }
 
+namespace {
+
+// A regular tab in a different profile has no Browser of its own to keep
+// its profile alive. Hold that lease until the WebContents is destroyed.
+struct TabProfiles : base::SupportsUserData::Data {
+  base::WeakPtr<Profile> window;
+  std::unique_ptr<ScopedProfileKeepAlive> keep_alive;
+};
+constexpr int kTabProfiles = 0;
+
+}  // namespace
+
+Profile* NavigationProfile(BrowserWindowInterface* browser,
+                           content::WebContents* source) {
+  Profile* window = browser->GetProfile();
+  if (!window->IsRegularProfile() ||
+      browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+    return window;
+  }
+  auto* strip = browser->GetTabStripModel();
+  if (!source) {
+    source = strip->GetActiveWebContents();
+  }
+  if (!source || source->GetBrowserContext() == window ||
+      !strip->ContainsIndex(strip->GetIndexOfWebContents(source)) ||
+      !IsSteadShellRequested()) {
+    return window;
+  }
+  auto* profile = Profile::FromBrowserContext(source->GetBrowserContext());
+  return profile->IsRegularProfile() ? profile : window;
+}
+
+void BindTabToWindow(content::WebContents* contents, Profile* window_profile) {
+  auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  if (profile == window_profile) {
+    contents->RemoveUserData(&kTabProfiles);
+    return;
+  }
+  if (!profile->IsRegularProfile() || !window_profile->IsRegularProfile() ||
+      !IsSteadShellRequested()) {
+    return;
+  }
+  auto binding = std::make_unique<TabProfiles>();
+  binding->window = window_profile->GetWeakPtr();
+  binding->keep_alive = ScopedProfileKeepAlive::TryAcquire(
+      profile, ProfileKeepAliveOrigin::kBrowserWindow);
+  contents->SetUserData(&kTabProfiles, std::move(binding));
+}
+
+Profile* SessionProfile(content::WebContents* contents) {
+  auto* profiles =
+      static_cast<TabProfiles*>(contents->GetUserData(&kTabProfiles));
+  return profiles && profiles->window
+             ? profiles->window.get()
+             : Profile::FromBrowserContext(contents->GetBrowserContext());
+}
+
+Profile* RestoreProfile(Profile* fallback,
+                        const std::map<std::string, std::string>& extra_data) {
+  auto key = extra_data.find(kProfileExtraDataKey);
+  if (key == extra_data.end() || key->second == ProfileKey(fallback)) {
+    return fallback;
+  }
+  if (!fallback->IsRegularProfile() || !IsSteadShellRequested()) {
+    return nullptr;
+  }
+  auto* manager = g_browser_process->profile_manager();
+  // Resolve only a profile registered on this Mac. Never turn a value
+  // from a session into an unchecked path or recreate deleted data.
+  for (auto* entry :
+       manager->GetProfileAttributesStorage().GetAllProfilesAttributes()) {
+    if (entry->GetPath().BaseName().AsUTF8Unsafe() == key->second &&
+        !entry->IsOmitted() && !entry->IsEphemeral() &&
+        !entry->IsSigninRequired()) {
+      return manager->GetProfile(entry->GetPath());
+    }
+  }
+  return nullptr;
+}
+
 void SaveSpaceInSession(content::WebContents* contents) {
   const std::string id = SpaceOf(contents);
   if (id.empty()) {
@@ -261,7 +346,7 @@ void SaveSpaceInSession(content::WebContents* contents) {
   Profile* const profile =
       Profile::FromBrowserContext(contents->GetBrowserContext());
   SessionService* const session =
-      SessionServiceFactory::GetForProfileIfExisting(profile);
+      SessionServiceFactory::GetForProfileIfExisting(SessionProfile(contents));
   if (!session) {
     return;
   }
@@ -269,6 +354,8 @@ void SaveSpaceInSession(content::WebContents* contents) {
       sessions::SessionTabHelper::IdForWindowContainingTab(contents);
   const SessionID tab = sessions::SessionTabHelper::IdForTab(contents);
   if (window.is_valid() && tab.is_valid()) {
+    session->AddTabExtraData(window, tab, kProfileExtraDataKey,
+                             ProfileKey(profile));
     session->AddTabExtraData(window, tab, kSpaceExtraDataKey, id);
   }
 }

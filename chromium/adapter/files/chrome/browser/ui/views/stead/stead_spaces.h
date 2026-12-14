@@ -12,11 +12,13 @@
 
 #include <stddef.h>
 
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
 
 class Profile;
+class BrowserWindowInterface;
 
 namespace content {
 class WebContents;
@@ -73,6 +75,16 @@ bool UpdateSpace(const SpaceInfo& space);
 bool RemoveSpace(std::string_view id);
 // Moves it to `index` in the whole list.
 bool MoveSpace(std::string_view id, size_t index);
+
+// The window owns the session file. Its tabs can each use a different
+// regular profile for navigation, storage and per-tab services.
+inline constexpr char kProfileExtraDataKey[] = "stead.profile";
+Profile* NavigationProfile(BrowserWindowInterface* browser,
+                           content::WebContents* source);
+void BindTabToWindow(content::WebContents* contents, Profile* window_profile);
+Profile* SessionProfile(content::WebContents* contents);
+Profile* RestoreProfile(Profile* fallback,
+                        const std::map<std::string, std::string>& extra_data);
 
 // Saves `contents`' space in its window's session, so it comes back there.
 void SaveSpaceInSession(content::WebContents* contents);
