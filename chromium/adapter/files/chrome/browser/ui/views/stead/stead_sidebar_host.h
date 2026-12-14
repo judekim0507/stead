@@ -87,6 +87,9 @@ class SteadSidebarHost : public TabStripModelObserver,
   void FocusAddress(const std::u16string& text);
   // The extensions menu, from the shell's button drawn at `rect`
   // ("x,y,w,h" in the container's points, top-left origin); open, closes it.
+  // Moves the split view holding the tab at `index`, both its tabs, to
+  // before the tab `to` names in the strip without that tab.
+  void MoveSplit(int index, int to);
   void ShowExtensionsMenu(const std::string& rect);
   // Arc's command bar, floating over the window: for the page's address, or
   // empty for a tab it opens.

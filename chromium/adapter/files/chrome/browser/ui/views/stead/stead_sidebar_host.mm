@@ -1983,6 +1983,46 @@ void SteadSidebarHost::OpenCommandBar(bool new_tab, const std::u16string& text) 
   }
 }
 
+void SteadSidebarHost::MoveSplit(int index, int to) {
+  // A split moves as one, its two tabs side by side, as Chrome's tab strip
+  // moves it. `to` counts the strip without the dragged tab: the tab it was
+  // dropped before, or the end.
+  TabStripModel* const model = browser_->GetTabStripModel();
+  const split_tabs::SplitTabId split = *model->GetTabAtIndex(index)->GetSplit();
+  tabs::TabInterface* next = nullptr;
+  std::vector<tabs::TabInterface*> rest;
+  for (int i = 0, without = 0; i < model->count(); ++i) {
+    tabs::TabInterface* const tab = model->GetTabAtIndex(i);
+    // Chrome's groups keep their own contiguity, which this doesn't check.
+    if (tab->GetGroup()) {
+      return;
+    }
+    if (i == index) {
+      continue;
+    }
+    if (without++ == to) {
+      next = tab;
+    }
+    if (tab->GetSplit() != split) {
+      rest.push_back(tab);
+    }
+  }
+  if (next && next->GetSplit() == split) {
+    return;  // Dropped beside itself.
+  }
+  int dest = static_cast<int>(rest.size());
+  if (next) {
+    dest = static_cast<int>(std::ranges::find(rest, next) - rest.begin());
+  }
+  // Not between another split's two tabs: after them instead.
+  if (dest > 0 && dest < static_cast<int>(rest.size()) &&
+      rest[dest]->GetSplit() &&
+      rest[dest - 1]->GetSplit() == rest[dest]->GetSplit()) {
+    ++dest;
+  }
+  model->MoveSplitTo(split, dest, model->IsTabPinned(index), std::nullopt);
+}
+
 void SteadSidebarHost::ShowExtensionsMenu(const std::string& rect) {
   BrowserView* const view = views::AsViewClass<BrowserView>(browser_view_.get());
   ExtensionsToolbarButton* const button =
@@ -3811,8 +3851,11 @@ void SteadSidebarHost::HandleAction(std::string action,
     case ActionType::kMove: {
       const int index = ResolveTab(tab_id, /*allow_active=*/false);
       const std::optional<int> to = ParseIndex(value);
-      if (!editable || !to || !model->ContainsIndex(index) ||
-          model->GetTabAtIndex(index)->IsSplit()) {
+      if (!editable || !to || !model->ContainsIndex(index)) {
+        return;
+      }
+      if (model->GetTabAtIndex(index)->IsSplit()) {
+        MoveSplit(index, *to);
         return;
       }
       // TabStripModel keeps pinned tabs ahead of the rest and groups
