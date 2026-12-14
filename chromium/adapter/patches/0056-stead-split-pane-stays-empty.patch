@@ -25,3 +25,24 @@
        height: 100%;
        margin: 0;
      }
+--- a/chrome/browser/resources/tab_search/split_view/app.css
++++ b/chrome/browser/resources/tab_search/split_view/app.css
+@@ -10,6 +10,8 @@
+  * #css_wrapper_metadata_end */
+ 
+ :host {
++  /* Stead: rows on the card's own ground, not boxes of Chromium's. */
++  --mwb-background-color: transparent;
+   display: flex;
+   flex-direction: column;
+   height: 100vh;
+@@ -61,7 +63,8 @@
+ .tab-list:not([hidden]) {
+   display: flex;
+   max-height: calc(100% - 92px - 4 * 16px);
+-  background: var(--color-tab-search-background);
++  /* Stead: a neutral card on the empty pane's neutral ground. */
++  background: rgba(255, 255, 255, 0.04);
+   border-radius: 16px;
+   margin: 16px auto;
+   width: calc(min(100% - 2*16px, 394px));
