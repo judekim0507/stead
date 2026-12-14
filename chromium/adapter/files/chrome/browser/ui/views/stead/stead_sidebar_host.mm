@@ -57,6 +57,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
 #include "chrome/browser/ui/views/stead/stead_omnibox.h"
 #include "chrome/browser/ui/views/stead/stead_scheme.h"
@@ -1234,9 +1235,20 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
                        weak_factory_.GetWeakPtr()));
     if (PrefService* state = g_browser_process->local_state()) {
       spaces_prefs_.Init(state);
-      spaces_prefs_.Add(kSpacesPref,
-                        base::BindRepeating(&SteadSidebarHost::ScheduleSync,
-                                            weak_factory_.GetWeakPtr()));
+      spaces_prefs_.Add(
+          kSpacesPref, base::BindRepeating(
+                           [](base::WeakPtr<SteadSidebarHost> host) {
+                             if (!host) {
+                               return;
+                             }
+                             host->ScheduleSync();
+                             // A renamed empty space retitles its window.
+                             if (auto* view = views::AsViewClass<BrowserView>(
+                                     host->browser_view_.get())) {
+                               view->UpdateTitleBar();
+                             }
+                           },
+                           weak_factory_.GetWeakPtr()));
     }
   }
   observing_ = true;
@@ -2370,6 +2382,13 @@ void SteadSidebarHost::PlaceInSpace(content::WebContents* contents,
     return;
   }
   TagSpace(contents, id);
+  // An empty space's window is titled with the space's name.
+  if (browser_->GetTabStripModel() &&
+      browser_->GetTabStripModel()->GetActiveWebContents() == contents) {
+    if (auto* view = views::AsViewClass<BrowserView>(browser_view_.get())) {
+      view->UpdateTitleBar();
+    }
+  }
   // Its window and tab ids may not be set yet while it is being inserted.
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,

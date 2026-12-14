@@ -1,0 +1,63 @@
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -77,6 +77,7 @@
+ #include "chrome/browser/ui/views/extensions/extensions_toolbar_coordinator.h"
+ #include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/custom_corners_background.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/glic/glic_button_interface.h"
+@@ -268,6 +269,36 @@
+                       : kBrowserAppMenuRefreshCollapsedMargin));
+ }
+ 
++// Stead: the page's top trailing corner. With the sidebar standing in for the
++// toolbar, bubbles meant for the location bar (zoom, translate, passwords,
++// bookmarks) open here, just inside the page, rather than over its edge.
++class SteadPageAnchor : public views::View {
++  METADATA_HEADER(SteadPageAnchor, views::View)
++
++ public:
++  explicit SteadPageAnchor(BrowserView* browser_view)
++      : browser_view_(browser_view) {
++    SetProperty(views::kViewIgnoredByLayoutKey, true);
++    SetCanProcessEventsWithinSubtree(false);
++    GetViewAccessibility().SetIsIgnored(true);
++  }
++
++  gfx::Rect GetAnchorBoundsInScreen() const override {
++    constexpr int kInset = 10;
++    const gfx::Rect page =
++        browser_view_->multi_contents_view()->GetBoundsInScreen();
++    const int x =
++        base::i18n::IsRTL() ? page.x() + kInset : page.right() - kInset;
++    return gfx::Rect(x, page.y() + kInset, 0, 0);
++  }
++
++ private:
++  const raw_ptr<BrowserView> browser_view_;
++};
++
++BEGIN_METADATA(SteadPageAnchor)
++END_METADATA
++
+ }  // namespace
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -1961,6 +1992,15 @@
+   if (anchor_not_drawn && browser_view_) {
+     auto* top_container = browser_view_->top_container();
+     CHECK(top_container);
++    if (browser_view_->IsSteadSidebarCollapsed().has_value()) {
++      for (views::View* child : top_container->children()) {
++        if (views::IsViewClass<SteadPageAnchor>(child)) {
++          return views::BubbleAnchor(child);
++        }
++      }
++      return views::BubbleAnchor(top_container->AddChildView(
++          std::make_unique<SteadPageAnchor>(browser_view_)));
++    }
+     return views::BubbleAnchor(top_container);
+   }
+   return anchor;

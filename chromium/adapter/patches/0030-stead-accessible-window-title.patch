@@ -1,0 +1,18 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -3837,7 +3837,14 @@
+   // like playing audio or network error.
+   int active_index = browser_->GetTabStripModel()->active_index();
+   std::u16string title;
+-  if (active_index > -1) {
++  // Stead: an empty space's hidden blank page is not a tab, so the window
++  // reads as the space, as its title does.
++  if (active_index > -1 &&
++      stead::IsEmptyTab(
++          browser_->GetTabStripModel()->GetActiveWebContents())) {
++    title = WindowMetadataController::From(browser_.get())
++                ->GetWindowTitleForCurrentTab(false /* include_app_name */);
++  } else if (active_index > -1) {
+     title = tabs::GetAccessibleTabLabel(
+         browser_->GetTabStripModel()->GetActiveTab(),
+         /*is_for_tab=*/false);

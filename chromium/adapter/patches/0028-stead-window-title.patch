@@ -1,0 +1,96 @@
+--- a/chrome/browser/ui/window_metadata/window_metadata_controller.cc
++++ b/chrome/browser/ui/window_metadata/window_metadata_controller.cc
+@@ -11,19 +11,23 @@
+ #include "chrome/browser/sessions/session_service.h"
+ #include "chrome/browser/sessions/session_service_factory.h"
+ #include "chrome/browser/sessions/session_service_lookup.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #include "chrome/browser/ui/tab_contents/core_tab_helper.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/stead/stead_space_tag.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/captive_portal/core/buildflags.h"
+ #include "components/favicon/content/content_favicon_driver.h"
+ #include "components/favicon/core/favicon_driver.h"
++#include "components/prefs/pref_service.h"
+ #include "components/sessions/core/session_id.h"
++#include "components/strings/grit/components_strings.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/gfx/font_list.h"
+ #include "ui/gfx/text_elider.h"
+@@ -37,6 +41,41 @@
+ 
+ using gfx::GetStringWidth;
+ 
++// Stead: a window showing an empty space is titled with the space's name, not
++// with its hidden blank page's address.
++std::u16string SteadTitle(content::WebContents* contents) {
++  if (!contents || !stead::IsEmptyTab(contents)) {
++    return contents ? contents->GetTitle() : std::u16string();
++  }
++  std::string id = stead::SpaceOf(contents);
++  if (id.starts_with(stead::kBlankPrefix)) {
++    id.erase(0, sizeof(stead::kBlankPrefix) - 1);
++  }
++  PrefService* const state = g_browser_process->local_state();
++  if (state && state->FindPreference("stead.spaces")) {
++    for (const base::Value& value : state->GetList("stead.spaces")) {
++      const base::DictValue* space = value.GetIfDict();
++      const std::string* space_id = space ? space->FindString("id") : nullptr;
++      const std::string* name = space ? space->FindString("name") : nullptr;
++      if (space_id && name && *space_id == id && !name->empty()) {
++        return base::UTF8ToUTF16(*name);
++      }
++    }
++  }
++  return l10n_util::GetStringUTF16(IDS_NEW_TAB_TITLE);
++}
++
++// Stead: hidden blank pages are not tabs.
++int SteadTabCount(TabStripModel* model) {
++  int count = 0;
++  for (int i = 0; i < model->count(); ++i) {
++    if (!stead::IsEmptyTab(model->GetWebContentsAt(i))) {
++      ++count;
++    }
++  }
++  return count;
++}
++
+ }  // namespace
+ 
+ DEFINE_USER_DATA(WindowMetadataController);
+@@ -148,7 +187,8 @@
+                : character_elided_title;
+   }
+ 
+-  const auto num_more_tabs = browser_->tab_strip_model()->count() - 1;
++  const auto num_more_tabs =
++      std::max(0, SteadTabCount(browser_->tab_strip_model()) - 1);
+   const std::u16string format_string = l10n_util::GetPluralStringFUTF16(
+       IDS_BROWSER_WINDOW_TITLE_MENU_ENTRY, num_more_tabs);
+ 
+@@ -167,7 +207,7 @@
+         web_app::AppBrowserController::From(browser_);
+     title = FormatTitleForDisplay(app_browser_controller
+                                       ? app_browser_controller->GetTitle()
+-                                      : contents->GetTitle());
++                                      : SteadTitle(contents));
+   }
+ 
+   // If there is no title, leave it empty for apps.
+@@ -204,7 +244,7 @@
+         web_app::AppBrowserController::From(browser_);
+     title = FormatTitleForDisplay(app_browser_controller
+                                       ? app_browser_controller->GetTitle()
+-                                      : contents->GetTitle());
++                                      : SteadTitle(contents));
+ #if BUILDFLAG(ENABLE_CAPTIVE_PORTAL_DETECTION)
+     // If the app name is requested and this is a captive portal window, the
+     // title should indicate that this is a captive portal window. Captive

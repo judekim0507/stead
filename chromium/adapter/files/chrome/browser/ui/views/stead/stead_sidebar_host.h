@@ -20,6 +20,7 @@
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/stead/stead_sidebar_model.h"
+#include "chrome/browser/ui/views/stead/stead_space_tag.h"
 #include "chrome/browser/ui/views/stead/stead_spaces.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "ui/base/page_transition_types.h"
