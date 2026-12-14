@@ -1,6 +1,59 @@
 --- a/chrome/browser/ui/views/bubble_anchor_util_views.cc
 +++ b/chrome/browser/ui/views/bubble_anchor_util_views.cc
-@@ -280,6 +280,18 @@
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
+ 
++#include <algorithm>
+ #include <optional>
+ 
+ #include "base/check.h"
+@@ -16,6 +17,7 @@
+ #include "chrome/browser/ui/bubble_anchor_util.h"
+ #include "chrome/browser/ui/location_bar/location_bar.h"
+ #include "chrome/browser/ui/location_bar/location_bar_override_data.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/frame/app_menu_button.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h"
+@@ -29,6 +31,7 @@
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+ #include "components/payments/core/features.h"
++#include "components/tabs/public/split_tab_data.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/interaction/element_highlighter.h"
+@@ -265,7 +268,27 @@
+   if (!browser) {
+     return GetContentsTopLeadingRect(web_contents);
+   }
+-  return GetPageInfoAnchorRect(browser);
++  gfx::Rect rect = GetPageInfoAnchorRect(browser);
++  // Stead: in a split, the prompt opens over the pane that asked, as far
++  // into it as it would be into the leading one.
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser);
++  tabs::TabInterface* const tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents);
++  if (browser_view && browser_view->GetSteadSidebarWidth() > 0 && tab &&
++      tab->GetSplit()) {
++    if (split_tabs::SplitTabData* const split =
++            browser->GetTabStripModel()->GetSplitData(*tab->GetSplit())) {
++      const int own = web_contents->GetContainerBounds().x();
++      int leading = own;
++      for (tabs::TabInterface* const pane : split->ListTabs()) {
++        leading =
++            std::min(leading, pane->GetContents()->GetContainerBounds().x());
++      }
++      rect.Offset(own - leading, 0);
++    }
++  }
++  return rect;
+ }
+ 
+ AnchorConfiguration GetAppMenuAnchorConfiguration(
+@@ -280,6 +303,18 @@
          base::NotFatalUntil::M162);
  
    BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
