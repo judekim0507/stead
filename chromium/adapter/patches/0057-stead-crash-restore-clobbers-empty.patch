@@ -1,0 +1,30 @@
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -82,6 +82,7 @@
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/stead/stead_space_tag.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
+ #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+@@ -154,6 +155,19 @@
+ namespace {
+ 
+ bool HasSingleNewTabPage(BrowserWindowInterface* browser) {
++  // Stead: a window holding only its empty page, where Chromium's would hold
++  // its new tab page, gives way to the restored tabs in the same way.
++  if (browser && browser->GetTabStripModel() &&
++      stead::IsSteadShellRequested()) {
++    TabStripModel* const model = browser->GetTabStripModel();
++    bool empty = model->count() > 0;
++    for (int i = 0; empty && i < model->count(); ++i) {
++      empty = stead::IsEmptyTab(model->GetWebContentsAt(i));
++    }
++    if (empty) {
++      return true;
++    }
++  }
+   if (!browser || !browser->GetTabStripModel() ||
+       browser->GetTabStripModel()->count() != 1) {
+     return false;

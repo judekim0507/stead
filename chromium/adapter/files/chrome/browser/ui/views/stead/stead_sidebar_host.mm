@@ -2373,6 +2373,50 @@ void SteadSidebarHost::TearDown(bool relayout) {
   }
 }
 
+void SteadSidebarHost::OnSplitTabChanged(const SplitTabChange& change) {
+  if (change.type != SplitTabChange::Type::kRemoved) {
+    return;
+  }
+  const SplitTabChange::RemovedChange* const removed =
+      change.GetRemovedChange();
+  if (!removed || removed->reason() !=
+                      SplitTabChange::SplitTabRemoveReason::kSplitTabRemoved) {
+    return;
+  }
+  // A split's pane still empty, left on its own when its page closes or the
+  // split comes apart, has nothing to show: it closes too, rather than
+  // turning into Chromium's new tab page.
+  for (const auto& [tab, index] : removed->tabs()) {
+    content::WebContents* const page = tab ? tab->GetContents() : nullptr;
+    if (!page || page->GetController().GetEntryCount() > 1 ||
+        page->GetVisibleURL().spec() !=
+            chrome::kChromeUISplitViewNewTabPageURL) {
+      continue;
+    }
+    // Not while the tab strip is still telling its observers.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<SteadSidebarHost> host,
+                          base::WeakPtr<content::WebContents> page) {
+                         if (!host || !page) {
+                           return;
+                         }
+                         TabStripModel* const model =
+                             host->browser_->GetTabStripModel();
+                         if (!model || model->closing_all()) {
+                           return;
+                         }
+                         const int at = model->GetIndexOfWebContents(page.get());
+                         if (model->ContainsIndex(at) &&
+                             !model->GetTabAtIndex(at)->IsSplit()) {
+                           model->CloseWebContentsAt(at,
+                                                     TabCloseTypes::CLOSE_NONE);
+                         }
+                       },
+                       weak_factory_.GetWeakPtr(), page->GetWeakPtr()));
+  }
+}
+
 void SteadSidebarHost::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,

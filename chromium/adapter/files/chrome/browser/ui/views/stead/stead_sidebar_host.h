@@ -122,6 +122,7 @@ class SteadSidebarHost : public TabStripModelObserver,
       const TabStripSelectionChange& selection) override;
   void OnTabChangedAt(tabs::TabInterface* tab,
                       TabChangeType change_type) override;
+  void OnSplitTabChanged(const SplitTabChange& change) override;
   void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
   void OnTabBlockedStateChanged(tabs::TabInterface* tab) override;
   void OnTabStripModelDestroyed(TabStripModel* tab_strip_model) override;
