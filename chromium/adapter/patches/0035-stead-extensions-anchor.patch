@@ -1,0 +1,102 @@
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_button.h
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_button.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_VIEWS_EXTENSIONS_EXTENSIONS_TOOLBAR_BUTTON_H_
+ 
+ #include <memory>
++#include <optional>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -53,6 +54,16 @@
+   void UpdateCachedTooltipText(
+       ExtensionsToolbarViewModel::ExtensionsToolbarButtonState state);
+ 
++  // Stead: the toolbar is hidden behind the sidebar, whose own extensions
++  // button stands in for this one. `window_rect` is where it is drawn, in
++  // DIPs from the window's top-left; the menu and extension popups hang from
++  // it.
++  void SetSteadAnchor(const gfx::Rect& window_rect);
++  bool HasSteadAnchor() const { return stead_anchor_.has_value(); }
++  // The menu's widget while it is open.
++  views::Widget* GetSteadMenuWidget() { return extensions_menu_widget_.get(); }
++  gfx::Rect GetAnchorBoundsInScreen() const override;
++
+   // views::WidgetObserver:
+   void OnWidgetDestroying(views::Widget* widget) override;
+ 
+@@ -74,6 +85,9 @@
+   // The button's menu widget.
+   base::WeakPtr<views::Widget> extensions_menu_widget_;
+ 
++  // Stead: see SetSteadAnchor().
++  std::optional<gfx::Rect> stead_anchor_;
++
+   // Observation over the menu widget.
+   base::ScopedObservation<views::Widget, views::WidgetObserver>
+       extension_menu_observation_{this};
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_button.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_button.cc
+@@ -23,6 +23,7 @@
+ #include "ui/base/pointer/touch_ui_controller.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/controls/button/button_controller.h"
++#include "ui/views/widget/widget.h"
+ 
+ ExtensionsToolbarButton::ExtensionsToolbarButton(
+     BrowserWindowInterface* browser,
+@@ -182,6 +183,21 @@
+   extension_menu_observation_.Observe(menu);
+ }
+ 
++void ExtensionsToolbarButton::SetSteadAnchor(const gfx::Rect& window_rect) {
++  stead_anchor_ = window_rect;
++}
++
++gfx::Rect ExtensionsToolbarButton::GetAnchorBoundsInScreen() const {
++  const views::Widget* const widget =
++      GetWidget() ? GetWidget()->GetTopLevelWidget() : nullptr;
++  if (!stead_anchor_ || !widget) {
++    return ToolbarChipButton::GetAnchorBoundsInScreen();
++  }
++  gfx::Rect rect = *stead_anchor_;
++  rect.Offset(widget->GetWindowBoundsInScreen().OffsetFromOrigin());
++  return rect;
++}
++
+ bool ExtensionsToolbarButton::GetExtensionsMenuShowing() const {
+   return pressed_lock_.get();
+ }
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -1282,6 +1282,19 @@
+ 
+ views::BubbleAnchor ExtensionsToolbarDesktop::GetReferenceButtonForPopup(
+     const extensions::ExtensionId& action_id) {
++  // Stead: the toolbar is hidden behind the sidebar. Popups hang from the
++  // sidebar's extensions button or, before it has been drawn, from the
++  // page's top corner.
++  if (BrowserView* const browser_view =
++          BrowserView::GetBrowserViewForBrowser(browser_);
++      browser_view && browser_view->IsSteadSidebarCollapsed().has_value()) {
++    if (GetExtensionsButton()->HasSteadAnchor()) {
++      return GetExtensionsButtonAnchor();
++    }
++    if (browser_view->toolbar()) {
++      return browser_view->toolbar()->GetSteadPageAnchor();
++    }
++  }
+   ToolbarActionView* view = GetViewForId(action_id);
+   return view ? view->GetReferenceButtonForPopup()
+               : GetExtensionsButtonAnchor();
+@@ -1292,6 +1305,10 @@
+ }
+ 
+ views::BubbleBorder::Arrow ExtensionsToolbarDesktop::GetPopupArrow() const {
++  // Stead: from the sidebar's button, popups open toward the page.
++  if (GetExtensionsButton() && GetExtensionsButton()->HasSteadAnchor()) {
++    return views::BubbleBorder::TOP_LEFT;
++  }
+   return views::BubbleBorder::TOP_RIGHT;
+ }
+ 

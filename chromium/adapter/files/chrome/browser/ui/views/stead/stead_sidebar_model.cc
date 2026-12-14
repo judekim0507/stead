@@ -116,6 +116,10 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
     out.push_back(',');
     AppendBool("insecure", true, &out);
   }
+  if (snapshot.extensions_menu) {
+    out.push_back(',');
+    AppendBool("extensions_menu", true, &out);
+  }
   if (!snapshot.search_terms.empty()) {
     out.append(",\"query\":{");
     AppendString("engine", snapshot.search_engine, &out);
@@ -187,6 +191,7 @@ std::optional<ActionType> ParseActionType(std::string_view action) {
       {"move", ActionType::kMove},         {"pin", ActionType::kPin},
       {"width", ActionType::kWidth},          {"page-info", ActionType::kPageInfo},
       {"collapse", ActionType::kCollapse},  {"select", ActionType::kSelect},
+      {"extensions", ActionType::kExtensions},
       {"suggestion", ActionType::kSuggestion},
       {"suggestion-point", ActionType::kSuggestionPoint},
       {"omnibox-panel", ActionType::kOmniboxPanel},

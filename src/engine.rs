@@ -33,6 +33,9 @@ pub struct Snapshot {
     pub can_go_forward: bool,
     #[serde(default)]
     pub insecure: bool,
+    /// The extensions menu is open from the address row's button.
+    #[serde(default)]
+    pub extensions_menu: bool,
     /// The active tab is a search engine's results.
     #[serde(default)]
     pub query: Option<Query>,

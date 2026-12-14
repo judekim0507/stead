@@ -28,6 +28,7 @@
 // "selected" lists selected tab ids in strip order when more than one is
 // selected. Otherwise the active tab alone is selected.
 // An optional "insecure":true flags an active Chromium security warning.
+// An optional "extensions_menu":true: the extensions menu is open.
 // Tab ids are stable for the life of a tab. "active" is 0 when there is no
 // active tab. Favicon changes are delivered separately before sync.
 //
@@ -36,6 +37,8 @@
 //   activate(tab)  close(tab)  new  omnibox  navigate(tab|0, url)  back(tab|0)
 //   forward(tab|0) reload(tab|0) stop(tab|0) restore  move(tab, index)
 //   pin(tab, "1"|"0")  width(points)  collapse  page-info(tab)
+//   extensions(tab, "x,y,w,h")  the extensions menu, from the shell's button
+//                               at that rect (points, top-left origin)
 // Unknown actions, unknown tabs and malformed values are ignored.
 
 #ifndef CHROME_BROWSER_UI_VIEWS_STEAD_STEAD_SHELL_ABI_H_

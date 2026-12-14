@@ -57,7 +57,11 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+#include "chrome/browser/ui/views/extensions/extensions_toolbar_button.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
 #include "chrome/browser/ui/views/stead/stead_omnibox.h"
 #include "chrome/browser/ui/views/stead/stead_scheme.h"
@@ -1659,6 +1663,44 @@ void SteadSidebarHost::OpenCommandBar(bool new_tab, const std::u16string& text) 
   ScheduleSync();
 }
 
+void SteadSidebarHost::ShowExtensionsMenu(const std::string& rect) {
+  BrowserView* const view = views::AsViewClass<BrowserView>(browser_view_.get());
+  ExtensionsToolbarButton* const button =
+      view && view->toolbar() ? view->toolbar()->GetExtensionsButton()
+                              : nullptr;
+  SteadSidebarContainerView* const container = objc_ ? objc_->container : nil;
+  NSWindow* const window = container.window;
+  const std::vector<std::string_view> parts = base::SplitStringPiece(
+      rect, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
+  double r[4];
+  if (!button || !window || parts.size() != 4 ||
+      !base::StringToDouble(parts[0], &r[0]) ||
+      !base::StringToDouble(parts[1], &r[1]) ||
+      !base::StringToDouble(parts[2], &r[2]) ||
+      !base::StringToDouble(parts[3], &r[3])) {
+    return;
+  }
+  // The shell draws from the container's top-left; the anchor is kept from
+  // the window's, so the menu follows the window as it moves.
+  const NSRect local = NSMakeRect(
+      r[0], NSHeight(container.bounds) - r[1] - r[3], r[2], r[3]);
+  const NSRect in_window = [container convertRect:local toView:nil];
+  button->SetSteadAnchor(gfx::ToEnclosingRect(gfx::RectF(
+      NSMinX(in_window), NSHeight(window.frame) - NSMaxY(in_window),
+      NSWidth(in_window), NSHeight(in_window))));
+  button->ToggleExtensionsMenu();
+  extensions_menu_observation_.Reset();
+  if (views::Widget* const menu = button->GetSteadMenuWidget()) {
+    extensions_menu_observation_.Observe(menu);
+  }
+  ScheduleSync();
+}
+
+void SteadSidebarHost::OnWidgetDestroying(views::Widget* widget) {
+  extensions_menu_observation_.Reset();
+  ScheduleSync();
+}
+
 void SteadSidebarHost::OnOmniboxChanged() {
   SteadSidebarContainerView* container = objc_ ? objc_->container : nil;
   if (omnibox_ && omnibox_->editing() && container.field) {
@@ -2523,6 +2565,7 @@ void SteadSidebarHost::Settle() {
 WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
   WindowSnapshot snapshot;
   snapshot.insecure = insecure && insecure.Run();
+  snapshot.extensions_menu = extensions_menu_observation_.IsObserving();
   TabStripModel* const model = browser_->GetTabStripModel();
   if (!model) {
     return snapshot;
@@ -2787,6 +2830,9 @@ void SteadSidebarHost::HandleAction(std::string action,
       if (page_info && ResolveTab(tab_id, false) == model->active_index()) {
         page_info.Run();
       }
+      return;
+    case ActionType::kExtensions:
+      ShowExtensionsMenu(value);
       return;
     case ActionType::kSelect: {
       // A space is a filtered view of the strip. Selecting between two

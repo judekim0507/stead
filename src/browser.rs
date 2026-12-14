@@ -612,6 +612,11 @@ pub struct Browser {
     can_go_back: bool,
     can_go_forward: bool,
     insecure: bool,
+    /// The extensions menu is open from the address row's button, and was
+    /// open when the button was last pressed: that click closes it, so it
+    /// must not open it again.
+    extensions_menu: bool,
+    extensions_dismiss: bool,
     /// The active tab is a search engine's results: its name and the query.
     query: Option<(SharedString, SharedString)>,
     /// Editing the address field (Chromium's text field sits over ours), its
@@ -683,6 +688,9 @@ pub struct Browser {
     /// The tab viewport's and pinned grid's window bounds in the last layout.
     viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     grid_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The extensions button's window bounds: the extensions menu and
+    /// extension popups hang from it.
+    extensions_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The pinned grid's height, in rows, and how many tiles share a row:
     /// both glide as tiles come and go.
     grid_rows: Spring,
@@ -817,6 +825,7 @@ impl Browser {
             return;
         }
         let mut changed = self.insecure != snapshot.insecure
+            || self.extensions_menu != snapshot.extensions_menu
             || self.can_go_back != snapshot.can_go_back
             || self.can_go_forward != snapshot.can_go_forward;
         let query = snapshot
@@ -871,6 +880,7 @@ impl Browser {
             changed = true;
         }
         self.insecure = snapshot.insecure;
+        self.extensions_menu = snapshot.extensions_menu;
         self.can_go_back = snapshot.can_go_back;
         self.can_go_forward = snapshot.can_go_forward;
         let was_empty = self.tabs.is_empty() && self.pinned.is_empty();
@@ -1198,6 +1208,8 @@ impl Browser {
             can_go_back: false,
             can_go_forward: false,
             insecure: false,
+            extensions_menu: false,
+            extensions_dismiss: false,
             query: None,
             editing: false,
             suggestions: Vec::new(),
@@ -1240,6 +1252,7 @@ impl Browser {
             content: Rc::default(),
             viewport_bounds: Rc::default(),
             grid_bounds: Rc::default(),
+            extensions_bounds: Rc::default(),
             grid_rows: Spring::new(0., SLOT_OMEGA),
             grid_columns: Spring::new(1., SLOT_OMEGA),
             new_tab_y: Spring::new(0., SLOT_OMEGA),
@@ -2985,6 +2998,7 @@ impl Browser {
                             }),
                     ),
             )
+            .child(self.extensions_button(cx))
             .child(
                 div()
                     .id("page-info")
@@ -3005,6 +3019,54 @@ impl Browser {
                             }))
                     }),
             )
+    }
+
+    /// The address row's extensions button: Chromium's extensions menu, and
+    /// extension popups, hang from it, as the toolbar is hidden.
+    fn extensions_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bounds = self.extensions_bounds.clone();
+        div()
+            .id("extensions")
+            .relative()
+            .cursor_default()
+            .size(px(23.))
+            .flex_none()
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(self.extensions_menu, |button| button.bg(white(0.08)))
+            .child(
+                icon("puzzle", 15.).text_color(white(if self.extensions_menu { 0.8 } else { 0.5 })),
+            )
+            .child(record_bounds(bounds.clone()))
+            .when(self.hosted(), |button| {
+                button
+                    .hover_style(|s| s.bg(white(0.08)))
+                    // The open menu closes as the press reaches the window;
+                    // a press while it was open only closes it.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, _| {
+                            this.extensions_dismiss = this.extensions_menu;
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if std::mem::take(&mut this.extensions_dismiss) {
+                            return;
+                        }
+                        let b = bounds.get();
+                        let rect = format!(
+                            "{},{},{},{}",
+                            f32::from(b.origin.x),
+                            f32::from(b.origin.y),
+                            f32::from(b.size.width),
+                            f32::from(b.size.height)
+                        );
+                        this.command("extensions", this.selection.unwrap_or(0), &rect);
+                    }))
+            })
     }
 
     /// The command bar over a faint scrim, `open` of the way in. The pane

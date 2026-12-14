@@ -1,0 +1,53 @@
+--- a/chrome/browser/ui/toolbar/toolbar_actions_model.cc
++++ b/chrome/browser/ui/toolbar/toolbar_actions_model.cc
+@@ -9,6 +9,13 @@
+ #include <string>
+ #include <vector>
+ 
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include <CoreFoundation/CoreFoundation.h>
++#endif
++
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/json/values_util.h"
+ #include "base/location.h"
+@@ -404,8 +411,36 @@
+   return action_ids_.contains(action_id);
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++namespace {
++// Stead: whether the sidebar shell stands in for the toolbar, as
++// IsSteadShellRequested() (chrome/browser/ui/views/stead) decides.
++bool IsSteadShell() {
++  const auto* command = base::CommandLine::ForCurrentProcess();
++  if (command->HasSwitch("disable-stead-shell")) {
++    return false;
++  }
++  if (command->HasSwitch("stead-shell")) {
++    return true;
++  }
++  const CFTypeRef value = CFBundleGetValueForInfoDictionaryKey(
++      CFBundleGetMainBundle(), CFSTR("SteadShell"));
++  return value && CFGetTypeID(value) == CFBooleanGetTypeID() &&
++         CFBooleanGetValue(static_cast<CFBooleanRef>(value));
++}
++}  // namespace
++#endif
++
+ bool ToolbarActionsModel::CanShowActionsInToolbar(
+     const BrowserWindowInterface& browser) {
++#if BUILDFLAG(IS_MAC)
++  // Stead: the toolbar is hidden behind the sidebar, so there is nowhere to
++  // pin an extension; the sidebar's extensions button holds them all.
++  if (IsSteadShell() &&
++      browser.GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++    return false;
++  }
++#endif
+   // Pinning extensions is not available in PWAs.
+ #if BUILDFLAG(IS_ANDROID)
+   return browser.GetType() != BrowserWindowInterface::Type::TYPE_APP &&

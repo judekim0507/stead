@@ -18,6 +18,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/stead/stead_sidebar_model.h"
 #include "chrome/browser/ui/views/stead/stead_space_tag.h"
@@ -25,6 +26,8 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/widget/widget.h"
+#include "ui/views/widget/widget_observer.h"
 #include "url/gurl.h"
 
 class BrowserWindowInterface;
@@ -61,7 +64,8 @@ class SteadOmnibox;
 // BrowserView owns the window, event loop, navigation services and page.
 // A full-height NSView hosts GPUI, with a temporary native text editor for
 // the address field. Width zero restores the stock window after a failure.
-class SteadSidebarHost : public TabStripModelObserver {
+class SteadSidebarHost : public TabStripModelObserver,
+                         public views::WidgetObserver {
  public:
   // Returns nullptr unless --stead-shell is present and `browser` is a normal
   // tabbed window. `browser_view` must already be in a widget. Loading and
@@ -80,6 +84,9 @@ class SteadSidebarHost : public TabStripModelObserver {
   int width() const { return active_ ? reserved_ : 0; }
 
   void FocusAddress(const std::u16string& text);
+  // The extensions menu, from the shell's button drawn at `rect`
+  // ("x,y,w,h" in the container's points, top-left origin); open, closes it.
+  void ShowExtensionsMenu(const std::string& rect);
   // Arc's command bar, floating over the window: for the page's address, or
   // empty for a tab it opens.
   void OpenCommandBar(bool new_tab, const std::u16string& text = {});
@@ -114,6 +121,9 @@ class SteadSidebarHost : public TabStripModelObserver {
   void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
   void OnTabBlockedStateChanged(tabs::TabInterface* tab) override;
   void OnTabStripModelDestroyed(TabStripModel* tab_strip_model) override;
+
+  // views::WidgetObserver: the extensions menu closing.
+  void OnWidgetDestroying(views::Widget* widget) override;
 
   // Entry point for deferred actions from the shell. Public for the task
   // posted by the C trampoline; not for other callers.
@@ -269,6 +279,11 @@ class SteadSidebarHost : public TabStripModelObserver {
   uint64_t turn_ = 0;
   // A blank page, too, must belong to the right BrowserContext.
   base::WeakPtr<Profile> current_profile_;
+
+  // The extensions menu while it is open: the shell's button shows pressed,
+  // and a click on it closes the menu rather than opening it again.
+  base::ScopedObservation<views::Widget, views::WidgetObserver>
+      extensions_menu_observation_{this};
 
   base::WeakPtrFactory<SteadSidebarHost> weak_factory_{this};
 };

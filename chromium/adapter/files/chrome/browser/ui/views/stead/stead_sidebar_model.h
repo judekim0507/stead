@@ -84,6 +84,8 @@ struct WindowSnapshot {
   // In strip order, only for multi-selection.
   std::vector<uint64_t> selected;
   bool insecure = false;
+  // The extensions menu is open from the shell's button.
+  bool extensions_menu = false;
   bool can_go_back = false;
   bool can_go_forward = false;
   // The active tab is a search engine's results: its name and the query.
@@ -116,6 +118,7 @@ enum class ActionType {
   kNew,
   kOmnibox,
   kPageInfo,
+  kExtensions,
   kCollapse,
   kNavigate,
   kBack,
