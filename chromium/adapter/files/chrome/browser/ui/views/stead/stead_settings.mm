@@ -73,6 +73,7 @@ using SettingsEventFn = void (*)(const char* json);
 // The address bar's search: a malloc'd JSON list, freed by SettingsFreeFn.
 using SettingsSearchFn = char* (*)(const char* query);
 using SettingsFreeFn = void (*)(char* json);
+using SettingsPrewarmFn = void (*)();
 
 struct SettingsApi {
   SettingsShowFn show = nullptr;
@@ -83,11 +84,20 @@ struct SettingsApi {
   // Optional: older libraries lack them.
   SettingsSearchFn search = nullptr;
   SettingsFreeFn free = nullptr;
+  SettingsPrewarmFn prewarm = nullptr;
 };
 
 // Set once the library has loaded, for synchronous callers.
 const SettingsApi* g_loaded_api = nullptr;
+bool g_load_complete = false;
 bool g_loading_api = false;
+
+std::vector<base::OnceCallback<void(const SettingsApi*)>>& PendingReplies() {
+  static base::NoDestructor<
+      std::vector<base::OnceCallback<void(const SettingsApi*)>>>
+      replies;
+  return *replies;
+}
 
 std::string Verify(const base::FilePath& frameworks) {
   std::string real_path;
@@ -130,6 +140,8 @@ const SettingsApi* LoadOnce(const std::string& real_path) {
       dlsym(handle, "stead_settings_search_v1"));
   api->free = reinterpret_cast<SettingsFreeFn>(
       dlsym(handle, "stead_settings_free_v1"));
+  api->prewarm = reinterpret_cast<SettingsPrewarmFn>(
+      dlsym(handle, "stead_settings_prewarm_v1"));
   if (!api->search || !api->free) {
     api->search = nullptr;
     api->free = nullptr;
@@ -144,8 +156,15 @@ const SettingsApi* LoadOnce(const std::string& real_path) {
   return api;
 }
 
+void PrewarmSettingsController(const SettingsApi* api, Profile* profile);
+
 // Main thread only. Replies with a process-lifetime API, or null.
-void LoadSettingsLibrary(base::OnceCallback<void(const SettingsApi*)> reply) {
+void StartSettingsLoad(bool run_prewarm,
+                       base::FilePath prewarm_profile = {}) {
+  if (g_load_complete || g_loading_api) {
+    return;
+  }
+  g_loading_api = true;
   const auto frameworks =
       base::apple::OuterBundlePath().Append("Contents").Append("Frameworks");
   base::ThreadPool::PostTaskAndReplyWithResult(
@@ -153,11 +172,40 @@ void LoadSettingsLibrary(base::OnceCallback<void(const SettingsApi*)> reply) {
       {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
       base::BindOnce(&VerifyOnce, frameworks),
-      base::BindOnce([](std::string path) {
-        static const SettingsApi* const api = LoadOnce(path);
-        g_loaded_api = api;
-        return api;
-      }).Then(std::move(reply)));
+      base::BindOnce(
+          [](bool prewarm, base::FilePath profile_path, std::string path) {
+            static const SettingsApi* const api = LoadOnce(path);
+            g_loaded_api = api;
+            g_load_complete = true;
+            g_loading_api = false;
+            if (prewarm && api && PendingReplies().empty()) {
+              Profile* profile =
+                  !profile_path.empty() && g_browser_process->profile_manager()
+                      ? g_browser_process->profile_manager()->GetProfileByPath(
+                            profile_path)
+                      : nullptr;
+              if (profile) {
+                PrewarmSettingsController(api, profile);
+              } else if (api->prewarm) {
+                api->prewarm();
+              }
+            }
+            auto replies = std::move(PendingReplies());
+            PendingReplies().clear();
+            for (auto& reply : replies) {
+              std::move(reply).Run(api);
+            }
+          },
+          run_prewarm, std::move(prewarm_profile)));
+}
+
+void LoadSettingsLibrary(base::OnceCallback<void(const SettingsApi*)> reply) {
+  if (g_load_complete) {
+    std::move(reply).Run(g_loaded_api);
+    return;
+  }
+  PendingReplies().push_back(std::move(reply));
+  StartSettingsLoad(/*run_prewarm=*/false);
 }
 
 // The most recently active normal window of `profile`, if any.
@@ -194,6 +242,19 @@ class SettingsController : public ProfileObserver {
     return *controller;
   }
 
+  void Prewarm(const SettingsApi* api, Profile* profile) {
+    if (!api || !profile || open_ || profile_) {
+      return;
+    }
+    StartUniversalSettings();
+    api_ = api;
+    Bind(profile->GetOriginalProfile());
+    api_->update(ToJson(Snapshot()).c_str());
+    if (api_->prewarm) {
+      api_->prewarm();
+    }
+  }
+
   void Show(const SettingsApi* api, Profile* profile, std::string_view page) {
     StartUniversalSettings();
     api_ = api;
@@ -208,8 +269,10 @@ class SettingsController : public ProfileObserver {
     for (auto& section : sections_) {
       section->Shown();
     }
+    showing_ = true;
     api_->show(ToJson(Snapshot()).c_str(), &SettingsController::OnAction,
                this);
+    showing_ = false;
     if (rebind) {
       Emit(base::DictValue()
                .Set("event", "profile_shown")
@@ -333,13 +396,16 @@ class SettingsController : public ProfileObserver {
     const base::TimeTicks started = base::TimeTicks::Now();
     base::DictValue reply;
     reply.Set("ok", true);
+    const std::string* command = action->FindString("command");
+    const bool lifecycle_event =
+        command && (*command == "closed" || *command == "activated");
     if (const std::string* key = action->FindString("set")) {
       for (auto& section : self->sections_) {
         if (section->Set(*key, *value)) {
           break;
         }
       }
-    } else if (const std::string* command = action->FindString("command")) {
+    } else if (command) {
       if (!self->Command(*command, *value, reply)) {
         bool handled = false;
         for (auto& section : self->sections_) {
@@ -360,15 +426,14 @@ class SettingsController : public ProfileObserver {
     }
     const base::TimeDelta took = base::TimeTicks::Now() - started;
     if (took > base::Milliseconds(8)) {
-      const std::string* name = action->FindString("command");
-      if (!name) {
-        name = action->FindString("set");
-      }
+      const std::string* name = command ? command : action->FindString("set");
       LOG(WARNING) << "Stead settings: " << (name ? *name : "?") << " took "
                    << took.InMillisecondsF() << " ms";
     }
     // The window shows its change at once; this confirms or corrects it.
-    self->ScheduleUpdate();
+    if (!lifecycle_event) {
+      self->ScheduleUpdate();
+    }
   }
 
   // Commands about the window itself, not any one section.
@@ -385,8 +450,10 @@ class SettingsController : public ProfileObserver {
     } else if (name == "closed") {
       open_ = false;
     } else if (name == "activated") {
-      for (auto& section : sections_) {
-        section->Shown();
+      if (!showing_) {
+        for (auto& section : sections_) {
+          section->Shown();
+        }
       }
     } else if (name == "open" && value.is_string()) {
       const GURL url(value.GetString());
@@ -496,11 +563,16 @@ class SettingsController : public ProfileObserver {
   raw_ptr<Profile> profile_ = nullptr;
   raw_ptr<const SettingsApi> api_ = nullptr;
   bool open_ = false;
+  bool showing_ = false;
   bool update_pending_ = false;
   settings::Sections sections_;
   base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
   base::WeakPtrFactory<SettingsController> weak_factory_{this};
 };
+
+void PrewarmSettingsController(const SettingsApi* api, Profile* profile) {
+  SettingsController::Get().Prewarm(api, profile);
+}
 
 }  // namespace
 
@@ -516,13 +588,22 @@ bool NativeSettingsFailedToLoad() {
   return g_failed_to_load;
 }
 
+void PrewarmSteadSettingsLibrary(Profile* profile) {
+  base::FilePath path =
+      profile ? profile->GetOriginalProfile()->GetPath() : base::FilePath();
+  if (g_loaded_api) {
+    if (profile) {
+      SettingsController::Get().Prewarm(g_loaded_api, profile);
+    }
+    return;
+  }
+  StartSettingsLoad(/*run_prewarm=*/true, std::move(path));
+}
+
 std::vector<SteadSettingsMatch> SearchSteadSettings(std::string_view query) {
   if (!g_loaded_api) {
     if (!g_loading_api && !g_failed_to_load) {
-      g_loading_api = true;
-      LoadSettingsLibrary(base::BindOnce([](const SettingsApi*) {
-        g_loading_api = false;
-      }));
+      StartSettingsLoad(/*run_prewarm=*/false);
     }
     return {};
   }
@@ -557,7 +638,12 @@ std::vector<SteadSettingsMatch> SearchSteadSettings(std::string_view query) {
 }
 
 void ShowSteadSettings(Profile* profile, std::string_view page) {
-  const base::FilePath path = profile->GetOriginalProfile()->GetPath();
+  Profile* original = profile->GetOriginalProfile();
+  if (g_loaded_api) {
+    SettingsController::Get().Show(g_loaded_api, original, page);
+    return;
+  }
+  const base::FilePath path = original->GetPath();
   LoadSettingsLibrary(base::BindOnce(
       [](base::FilePath path, std::string page, const SettingsApi* api) {
         Profile* profile =

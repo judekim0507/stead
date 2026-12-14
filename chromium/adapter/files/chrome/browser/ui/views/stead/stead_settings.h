@@ -25,6 +25,10 @@ void ShowSteadSettings(BrowserWindowInterface* browser,
                        std::string_view page = {});
 void ShowSteadSettings(Profile* profile, std::string_view page = {});
 
+// Verifies, loads and prewarms the Settings window in the background after
+// startup so the first Cmd+, opens synchronously within a single frame.
+void PrewarmSteadSettingsLibrary(Profile* profile = nullptr);
+
 // A setting the address bar offers: Settings' own search, by name.
 struct SteadSettingsMatch {
   std::string id;      // What ShowSteadSettings(…, "open:" + id) opens.

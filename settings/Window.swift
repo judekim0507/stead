@@ -21,10 +21,20 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate,
     private var window: NSWindow?
     private var watching: AnyCancellable?
 
+    func prewarm() {
+        if window == nil {
+            let w = make()
+            w.contentView?.layoutSubtreeIfNeeded()
+            window = w
+        }
+    }
+
     func show() {
         let window = self.window ?? make()
         self.window = window
+        window.contentView?.layoutSubtreeIfNeeded()
         window.makeKeyAndOrderFront(nil)
+        window.displayIfNeeded()
         NSApp.activate()
     }
 

@@ -6,19 +6,20 @@
 #include "chrome/browser/ui/views/stead/stead_shell_library.h"
 
 #import <Foundation/Foundation.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 
+#include <atomic>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/apple/bundle_locations.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
-#include "base/functional/bind.h"
-#include "base/location.h"
+#include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
-#include "base/task/thread_pool.h"
 #include "chrome/browser/ui/views/stead/stead_shell_verify.h"
 
 namespace stead {
@@ -68,6 +69,8 @@ const SteadShellApi* LoadOnce(const std::string& real_path) {
       reinterpret_cast<SteadSyncV1Fn>(dlsym(handle, STEAD_SYNC_V1_SYMBOL));
   api->unmount = reinterpret_cast<SteadUnmountV1Fn>(
       dlsym(handle, STEAD_UNMOUNT_V1_SYMBOL));
+  api->prewarm = reinterpret_cast<SteadPrewarmV1Fn>(
+      dlsym(handle, STEAD_PREWARM_V1_SYMBOL));
   if (!api->mount || !api->sync || !api->unmount) {
     LOG(ERROR) << "Stead shell: missing a v1 entry point";
     delete api;
@@ -80,6 +83,55 @@ const SteadShellApi* LoadOnce(const std::string& real_path) {
   return api;
 }
 
+std::atomic<bool> g_load_complete{false};
+std::atomic<const SteadShellApi*> g_loaded_api{nullptr};
+bool g_loading = false;
+
+std::vector<base::OnceCallback<void(const SteadShellApi*)>>& PendingReplies() {
+  static base::NoDestructor<
+      std::vector<base::OnceCallback<void(const SteadShellApi*)>>>
+      replies;
+  return *replies;
+}
+
+const SteadShellApi* VerifyLoadAndPrewarm(const base::FilePath& frameworks,
+                                          bool run_prewarm) {
+  const std::string path = VerifyOnce(frameworks);
+  static const SteadShellApi* const api = LoadOnce(path);
+  if (run_prewarm && api && api->prewarm) {
+    api->prewarm();
+  }
+  return api;
+}
+
+void StartLoad(bool run_prewarm) {
+  if (g_load_complete.load(std::memory_order_acquire) || g_loading) {
+    return;
+  }
+  g_loading = true;
+  // Verify the signature, dlopen the library, and prewarm shared Metal
+  // pipelines + UI font metadata on a high-priority GCD queue right from
+  // PreEarlyInitialization (before base::ThreadPool exists) so the first
+  // BrowserView mounts and paints synchronously before the window appears.
+  const auto frameworks =
+      base::apple::OuterBundlePath().Append("Contents").Append("Frameworks");
+  dispatch_async(
+      dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        const SteadShellApi* api =
+            VerifyLoadAndPrewarm(frameworks, run_prewarm);
+        g_loaded_api.store(api, std::memory_order_release);
+        g_load_complete.store(true, std::memory_order_release);
+        dispatch_async(dispatch_get_main_queue(), ^{
+          g_loading = false;
+          auto replies = std::move(PendingReplies());
+          PendingReplies().clear();
+          for (auto& reply : replies) {
+            std::move(reply).Run(api);
+          }
+        });
+      });
+}
+
 }  // namespace
 
 bool IsSteadShellRequested() {
@@ -90,21 +142,18 @@ bool IsSteadShellRequested() {
               boolValue]);
 }
 
+void PrewarmSteadShellLibrary() {
+  StartLoad(/*run_prewarm=*/true);
+}
+
 void LoadSteadShellLibrary(
     base::OnceCallback<void(const SteadShellApi*)> reply) {
-  // Chromium's bundle overrides and the library's AppKit constructors both
-  // require the main thread. Hash the signature on a blocking worker.
-  const auto frameworks =
-      base::apple::OuterBundlePath().Append("Contents").Append("Frameworks");
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE,
-      {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
-       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-      base::BindOnce(&VerifyOnce, frameworks),
-      base::BindOnce([](std::string path) {
-        static const SteadShellApi* const api = LoadOnce(path);
-        return api;
-      }).Then(std::move(reply)));
+  if (g_load_complete.load(std::memory_order_acquire)) {
+    std::move(reply).Run(g_loaded_api.load(std::memory_order_acquire));
+    return;
+  }
+  PendingReplies().push_back(std::move(reply));
+  StartLoad(/*run_prewarm=*/false);
 }
 
 }  // namespace stead

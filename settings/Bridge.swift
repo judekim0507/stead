@@ -83,6 +83,15 @@ public func steadSettingsClose() {
     }
 }
 
+/// Instantiates the deferred Settings window and SwiftUI view hierarchy
+/// offscreen so the first Cmd+, opens in a single frame.
+@_cdecl("stead_settings_prewarm_v1")
+public func steadSettingsPrewarm() {
+    MainActor.assumeIsolated {
+        SettingsWindow.shared.prewarm()
+    }
+}
+
 struct Snapshot: Codable {
     struct Profile: Codable {
         var name = ""
@@ -604,8 +613,13 @@ final class Store: ObservableObject {
     var send: (String) -> Void = { _ in }
     private var nextRequest = 1
     private var replies: [Int: [String: Any]] = [:]
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }()
     /// Snapshot keys missing from what Chromium sends keep these values.
-    private let defaults: [String: Any] = {
+    private lazy var defaults: [String: Any] = {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         guard let data = try? encoder.encode(Snapshot()),
@@ -628,11 +642,20 @@ final class Store: ObservableObject {
             let took = Date().timeIntervalSince(started) * 1000
             if took > 4 { NSLog("Stead settings: snapshot of %d bytes took %.1f ms", bytes.count, took) }
         }
+        // Fast path: single-pass decode when Chromium sent all snapshot keys.
+        do {
+            state = try decoder.decode(Snapshot.self, from: bytes)
+            loaded = true
+            return
+        } catch DecodingError.keyNotFound {
+            // Fall back to merging defaults for partial snapshots.
+        } catch {
+            NSLog("Stead settings: unreadable snapshot: \(error)")
+            return
+        }
         guard let incoming = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
         else { return }
         let merged = defaults.merging(incoming) { $1 }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
         do {
             let data = try JSONSerialization.data(withJSONObject: merged)
             state = try decoder.decode(Snapshot.self, from: data)

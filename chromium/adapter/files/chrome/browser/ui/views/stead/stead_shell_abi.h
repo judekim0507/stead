@@ -67,11 +67,15 @@ typedef void (*SteadFaviconV1Fn)(uint64_t shell_id,
 typedef void (*SteadSyncV1Fn)(uint64_t shell_id, const char* json);
 // void stead_unmount_v1(uint64_t shell_id);
 typedef void (*SteadUnmountV1Fn)(uint64_t shell_id);
+// Optional: warms the shared Metal device, precompiled shaders and primary
+// system font before the first window mounts.
+typedef void (*SteadPrewarmV1Fn)(void);
 
 #define STEAD_MOUNT_V1_SYMBOL "stead_mount_v1"
 #define STEAD_FAVICON_V1_SYMBOL "stead_favicon_v1"
 #define STEAD_SYNC_V1_SYMBOL "stead_sync_v1"
 #define STEAD_UNMOUNT_V1_SYMBOL "stead_unmount_v1"
+#define STEAD_PREWARM_V1_SYMBOL "stead_prewarm_v1"
 
 #ifdef __cplusplus
 }  // extern "C"

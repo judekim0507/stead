@@ -8,6 +8,7 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 
+#include <malloc/malloc.h>
 #include <string.h>
 
 #include <cmath>
@@ -76,6 +77,7 @@
 #include "chrome/browser/ui/views/stead/stead_settings.h"
 #include "chrome/browser/ui/views/stead/stead_settings_redirect.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "ui/base/base_window.h"
 #include "base/no_destructor.h"
@@ -96,8 +98,10 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/reload_type.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
+#include "extensions/browser/process_map.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkSamplingOptions.h"
 #include "ui/base/page_transition_types.h"
@@ -1267,6 +1271,96 @@ gfx::Rect SteadSidebarHost::bounds() const {
                                                     : gfx::Rect();
 }
 
+// One-shot memory reclamation for hidden renderers (background tabs) and
+// extension background hosts (e.g. uBlock Origin after filter compilation,
+// whose MV2 background page keeps VisibleClientCount() > 0) plus browser-
+// process allocators. Leaves zero periodic wakeups or idle CPU.
+class IdleMemoryTrimmer {
+ public:
+  static IdleMemoryTrimmer& Get() {
+    static base::NoDestructor<IdleMemoryTrimmer> trimmer;
+    return *trimmer;
+  }
+
+  void Schedule(base::TimeDelta delay) {
+    timer_.Start(FROM_HERE, delay,
+                 base::BindOnce(&IdleMemoryTrimmer::Trim,
+                                base::Unretained(this),
+                                /*repurge_extensions=*/false));
+  }
+
+  void ScheduleStartupMilestones() {
+    startup_stage_ = 0;
+    ScheduleNextStartupMilestone();
+  }
+
+ private:
+  void ScheduleNextStartupMilestone() {
+    static constexpr base::TimeDelta kDelays[] = {
+        base::Seconds(5), base::Seconds(6), base::Seconds(6),
+        base::Seconds(7), base::Seconds(2), base::Seconds(6)};
+    if (startup_stage_ >= std::size(kDelays)) {
+      return;
+    }
+    const base::TimeDelta delay = kDelays[startup_stage_++];
+    startup_timer_.Start(FROM_HERE, delay,
+                         base::BindOnce(&IdleMemoryTrimmer::OnStartupMilestone,
+                                        base::Unretained(this)));
+  }
+
+  void OnStartupMilestone() {
+    Trim(/*repurge_extensions=*/true);
+    ScheduleNextStartupMilestone();
+  }
+
+  void Trim(bool repurge_extensions) {
+    std::set<content::ChildProcessId> alive;
+    for (auto it = content::RenderProcessHost::AllHostsIterator();
+         !it.IsAtEnd(); it.Advance()) {
+      content::RenderProcessHost* rph = it.GetCurrentValue();
+      if (!rph || !rph->IsInitializedAndNotDead()) {
+        continue;
+      }
+      const content::ChildProcessId id = rph->GetID();
+      alive.insert(id);
+      bool is_extension = false;
+      if (content::BrowserContext* ctx = rph->GetBrowserContext()) {
+        if (auto* map = extensions::ProcessMap::Get(ctx)) {
+          is_extension = map->Contains(id);
+        }
+      }
+      // Keep normal page renderers' Skia/Blink tile caches warm so Cmd+1..8
+      // tab switches paint in a single frame; only purge extension background
+      // hosts (e.g. uBlock Origin after filter-list compilation).
+      if (!is_extension) {
+        continue;
+      }
+      const bool inserted = purged_.insert(id).second;
+      if (inserted || repurge_extensions) {
+        rph->PurgeIdleMemory();
+      }
+    }
+    std::erase_if(purged_, [&](const content::ChildProcessId& id) {
+      return !alive.contains(id);
+    });
+    content::RenderProcessHost::PurgeBrowserIdleMemory();
+    malloc_zone_pressure_relief(nullptr, 0);
+  }
+
+  base::OneShotTimer timer_;
+  base::OneShotTimer startup_timer_;
+  size_t startup_stage_ = 0;
+  std::set<content::ChildProcessId> purged_;
+};
+
+void ScheduleIdleMemoryTrim(base::TimeDelta delay) {
+  IdleMemoryTrimmer::Get().Schedule(delay);
+}
+
+void ScheduleStartupMemoryTrims() {
+  IdleMemoryTrimmer::Get().ScheduleStartupMilestones();
+}
+
 void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
   if (!active_) {
     return;
@@ -1455,11 +1549,62 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
                                                 ? nil
                                                 : event;
                                    }];
-  // Initial state, synchronously after a successful mount.
-  SyncNow();
+  // Initial state, synchronously once the container has non-zero bounds.
+  if (NSHeight(objc_->container.bounds) > 0) {
+    SyncNow();
+  } else {
+    ScheduleSync();
+  }
+  // Prewarm Omnibox and Settings once after the first window is visible so
+  // Cmd+L, Cmd+T, and Cmd+, open in one frame without delaying cold launch,
+  // and reclaim startup garbage once extension workers settle.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<SteadSidebarHost> host) {
+            if (!host || !host->active_) {
+              return;
+            }
+            if (!host->omnibox_) {
+              host->omnibox_ = std::make_unique<SteadOmnibox>(
+                  host->CurrentProfile(),
+                  base::BindRepeating(&SteadSidebarHost::OnOmniboxChanged,
+                                      host->weak_factory_.GetWeakPtr()));
+            }
+            // Pre-create a zero-renderer blank tab when multiple spaces exist
+            // so swiping into an empty space never creates WebContents mid-gesture.
+            if (SpacesFor(host->browser_->GetProfile()).size() > 1) {
+              host->EnsureEmptyTab(/*show=*/false);
+            }
+          },
+          weak_factory_.GetWeakPtr()),
+      base::Milliseconds(250));
+  static bool g_post_mount_warmed = false;
+  if (!g_post_mount_warmed) {
+    g_post_mount_warmed = true;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<SteadSidebarHost> host) {
+              PrewarmSteadSettingsLibrary(host ? host->CurrentProfile()
+                                               : nullptr);
+            },
+            weak_factory_.GetWeakPtr()),
+        base::Milliseconds(500));
+    ScheduleStartupMemoryTrims();
+  }
   auto* contents = browser_->GetTabStripModel()->GetActiveWebContents();
   if (contents && contents->FocusLocationBarByDefault()) {
-    chrome::FocusLocationBar(browser_);
+    // Post so `BrowserView::stead_sidebar_` is assigned when mounting ran
+    // synchronously inside Start().
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<SteadSidebarHost> host) {
+                         if (host && host->shell_id_) {
+                           chrome::FocusLocationBar(host->browser_);
+                         }
+                       },
+                       weak_factory_.GetWeakPtr()));
   }
 }
 
@@ -1472,6 +1617,10 @@ void SteadSidebarHost::Layout(const BrowserLayoutParams& local_params,
                                    : local_params.visual_client_area;
   visible_ = visible && width() > 0 && !client_.IsEmpty();
   Place();
+  if (sync_scheduled_ && shell_id_ && objc_ && objc_->container &&
+      NSHeight(objc_->container.bounds) > 0) {
+    SyncNow();
+  }
   if (focus_after_layout_ && !collapsed_ && visible_ &&
       std::min(width_, client_.width()) >= kMinSidebarWidth) {
     focus_after_layout_ = false;
@@ -1618,10 +1767,17 @@ void SteadSidebarHost::Tick() {
   }
   const CFTimeInterval now = CACurrentMediaTime();
   const bool starting = !objc_->ticker;
+  const bool reduce_motion =
+      NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+  NSView* superview = objc_->container.superview;
+  NSView* source = superview ?: objc_->container;
+  const double max_fps = static_cast<double>(
+      std::max<NSInteger>(60, source.window.screen.maximumFramesPerSecond));
   const double dt =
-      starting ? 0 : std::min(now - objc_->last_tick, 1.0 / 30);
+      starting ? (reduce_motion ? 0 : 1.0 / max_fps)
+               : std::min(now - objc_->last_tick, 1.0 / 30);
   objc_->last_tick = now;
-  if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+  if (reduce_motion) {
     objc_->room.value = objc_->room.target;
     objc_->shown.value = objc_->shown.target;
   }
@@ -1637,15 +1793,16 @@ void SteadSidebarHost::Tick() {
   if (starting && moving) {
     // Over the page while it comes out.
     BringToFront();
-    NSView* superview = objc_->container.superview;
-    NSView* source = superview ?: objc_->container;
     if (@available(macOS 14.0, *)) {
       CADisplayLink* link =
           [source displayLinkWithTarget:objc_->clock selector:@selector(fire:)];
+      const float preferred = static_cast<float>(max_fps);
+      link.preferredFrameRateRange =
+          CAFrameRateRangeMake(preferred, preferred, preferred);
       [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
       objc_->ticker = link;
     } else {
-      NSTimer* timer = [NSTimer timerWithTimeInterval:1.0 / 120
+      NSTimer* timer = [NSTimer timerWithTimeInterval:1.0 / max_fps
                                                target:objc_->clock
                                              selector:@selector(fire:)
                                              userInfo:nil
@@ -1710,6 +1867,35 @@ bool SteadSidebarHost::HandleShortcut(NSEvent* event) {
     }
     return true;
   }
+  // Dispatch common browser shortcuts directly without walking NSMenu.
+  if (flags == NSEventModifierFlagCommand && [key isEqualToString:@"l"]) {
+    if (!event.ARepeat) {
+      OpenCommandBar(/*new_tab=*/false);
+    }
+    return true;
+  }
+  if (flags == NSEventModifierFlagCommand && key.length == 1 &&
+      [key characterAtIndex:0] >= '1' && [key characterAtIndex:0] <= '9') {
+    if (!event.ARepeat) {
+      const unichar ch = [key characterAtIndex:0];
+      const int command = (ch == '9') ? IDC_SELECT_LAST_TAB
+                                      : (IDC_SELECT_TAB_0 + (ch - '1'));
+      chrome::ExecuteCommand(browser_, command);
+    }
+    return true;
+  }
+  if (flags == NSEventModifierFlagCommand && [key isEqualToString:@","]) {
+    if (!event.ARepeat) {
+      ShowSteadSettings(browser_);
+    }
+    return true;
+  }
+  if (flags == NSEventModifierFlagCommand && [key isEqualToString:@"n"]) {
+    if (!event.ARepeat) {
+      chrome::ExecuteCommand(browser_, IDC_NEW_WINDOW);
+    }
+    return true;
+  }
   if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) &&
       [key isEqualToString:@"c"]) {
     if (!event.ARepeat) {
@@ -1762,10 +1948,12 @@ void SteadSidebarHost::OpenCommandBar(bool new_tab, const std::u16string& text) 
     [container setFieldText:initial completion:initial.length];
   }
   [container editAddress:initial];
+  suppress_omnibox_sync_ = true;
   omnibox_->Begin(url,
                   contents && !new_tab ? contents->GetTitle() : std::u16string(),
                   field);
-  ScheduleSync();
+  suppress_omnibox_sync_ = false;
+  SyncNow();
   // A new split's pane: the space's other tabs, the last used first, to put
   // beside the page, until something is typed for an address.
   TabStripModel* const model = browser_->GetTabStripModel();
@@ -1852,7 +2040,9 @@ void SteadSidebarHost::OnOmniboxChanged() {
                                   ? @"Search Tabs"
                                   : @"Search or enter URL"];
   }
-  ScheduleSync();
+  if (!suppress_omnibox_sync_) {
+    SyncNow();
+  }
 }
 
 void SteadSidebarHost::OnEditingEnded() {
@@ -2194,6 +2384,10 @@ void SteadSidebarHost::OnTabStripModelChanged(
                          weak_factory_.GetWeakPtr(), TabId(selection.new_tab)));
     }
   }
+  if (selection.active_tab_changed() ||
+      change.type() == TabStripModelChange::kRemoved) {
+    ScheduleIdleMemoryTrim(base::Seconds(5));
+  }
   ScheduleSync();
 }
 
@@ -2201,6 +2395,9 @@ void SteadSidebarHost::OnTabChangedAt(tabs::TabInterface* tab,
                                       TabChangeType change_type) {
   // Title, URL, loading state and navigation history all arrive here via
   // Browser::NavigationStateChanged / LoadingStateChanged.
+  if (tab && tab->GetContents() && !tab->GetContents()->IsLoading()) {
+    ScheduleIdleMemoryTrim(base::Seconds(5));
+  }
   ScheduleSync();
 }
 
@@ -2791,6 +2988,19 @@ void SteadSidebarHost::EnsureEmptyTab(bool show) {
         if (model->active_index() != i) {
           model->ActivateTabAt(i);
         }
+        if (contents->GetVisibleURL().is_empty()) {
+          base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE,
+              base::BindOnce(
+                  [](base::WeakPtr<content::WebContents> page) {
+                    if (page && page->GetVisibleURL().is_empty()) {
+                      page->GetController().LoadURL(
+                          GURL(url::kAboutBlankURL), content::Referrer(),
+                          ui::PAGE_TRANSITION_TYPED, std::string());
+                    }
+                  },
+                  contents->GetWeakPtr()));
+        }
       }
       return;
     }
@@ -3140,8 +3350,9 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
       // of the space shown now, and another blank one takes its place.
       // Not for a page Settings shows instead (About Stead, History): that
       // navigation is cancelled, and the blank page stays.
-      if (contents->GetVisibleURL() != GURL(url::kAboutBlankURL) &&
-          !NativeSettingsPageFor(contents->GetVisibleURL())) {
+      const GURL& visible_url = contents->GetVisibleURL();
+      if (!visible_url.is_empty() && visible_url != GURL(url::kAboutBlankURL) &&
+          !NativeSettingsPageFor(visible_url)) {
         contents->SetPageBaseBackgroundColor(std::nullopt);
         PlaceInSpace(contents);
         pruning_.insert(TabId(tab));
@@ -3989,6 +4200,10 @@ void SteadSidebarHost::AddPage(Profile* profile,
   auto* model = browser_->GetTabStripModel();
   content::WebContents::CreateParams params(profile);
   params.initially_hidden = !foreground;
+  if (blank && !foreground) {
+    params.desired_renderer_state =
+        content::WebContents::CreateParams::kNoRendererProcess;
+  }
   auto contents = content::WebContents::Create(params);
   TagSpace(contents.get(), blank ? kBlankPrefix + space_ : space_);
   auto* page = contents.get();
@@ -3996,8 +4211,10 @@ void SteadSidebarHost::AddPage(Profile* profile,
       model->count(), std::move(contents),
       foreground ? AddTabTypes::ADD_ACTIVE : AddTabTypes::ADD_NONE);
   SaveSpaceInSession(page);
-  page->GetController().LoadURL(url, content::Referrer(),
-                                ui::PAGE_TRANSITION_TYPED, std::string());
+  if (!blank || foreground) {
+    page->GetController().LoadURL(url, content::Referrer(),
+                                  ui::PAGE_TRANSITION_TYPED, std::string());
+  }
 }
 
 // static

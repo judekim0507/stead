@@ -312,6 +312,7 @@ class SteadSidebarHost : public TabStripModelObserver,
   // The command bar opens a new tab; how far the surface reaches left of the
   // window, with the sidebar away.
   bool new_tab_bar_ = false;
+  bool suppress_omnibox_sync_ = false;
   int bar_inset_ = 0;
 
   bool sync_scheduled_ = false;

@@ -22,13 +22,20 @@ struct SteadShellApi {
   SteadFaviconV1Fn favicon = nullptr;
   SteadSyncV1Fn sync = nullptr;
   SteadUnmountV1Fn unmount = nullptr;
+  // Optional: older libraries lack it.
+  SteadPrewarmV1Fn prewarm = nullptr;
 };
 
 // True when the browser process was started with --stead-shell.
 bool IsSteadShellRequested();
 
+// Starts signature verification, dlopen and GPU/font prewarming early on the
+// UI thread so the first window can mount synchronously.
+void PrewarmSteadShellLibrary();
+
 // Called on the UI thread. Only the signature check runs on a worker.
 // Replies on the UI thread with a process-lifetime API, or null on failure.
+// When already loaded, `reply` runs synchronously.
 void LoadSteadShellLibrary(
     base::OnceCallback<void(const SteadShellApi*)> reply);
 

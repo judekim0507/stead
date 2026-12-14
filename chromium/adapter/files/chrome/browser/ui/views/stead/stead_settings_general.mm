@@ -10,11 +10,13 @@
 #import <Foundation/Foundation.h>
 
 #include <algorithm>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/base64.h"
+#include "base/no_destructor.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -285,8 +287,9 @@ class General : public Section {
                 .Set("label",
                      l10n_util::GetStringUTF16(
                          profiles::GetDefaultAvatarLabelResourceIDAtIndex(i)))
-                .Set("png", Png(ui::ResourceBundle::GetSharedInstance().GetImageNamed(
-                                profiles::GetDefaultAvatarIconResourceIDAtIndex(i)))));
+                .Set("png", CachedAvatarPng(
+                                profiles::GetDefaultAvatarIconResourceIDAtIndex(
+                                    i))));
       }
       reply.Set("avatars", std::move(avatars));
     } else if (name == "profile_avatar" && value.is_int()) {
@@ -412,13 +415,26 @@ class General : public Section {
     return static_cast<int>(entry->GetAvatarIconIndex());
   }
 
+  static const std::string& CachedAvatarPng(int resource_id) {
+    static base::NoDestructor<std::map<int, std::string>> cache;
+    auto it = cache->find(resource_id);
+    if (it != cache->end()) {
+      return it->second;
+    }
+    return (*cache)
+        .emplace(resource_id,
+                 Png(ui::ResourceBundle::GetSharedInstance().GetImageNamed(
+                     resource_id)))
+        .first->second;
+  }
+
   std::string AvatarPng() const {
     const int index = AvatarIndex();
     if (index < 0) {
       return std::string();
     }
-    return Png(ui::ResourceBundle::GetSharedInstance().GetImageNamed(
-        profiles::GetDefaultAvatarIconResourceIDAtIndex(index)));
+    return CachedAvatarPng(
+        profiles::GetDefaultAvatarIconResourceIDAtIndex(index));
   }
 
   std::string ProfileName() const {

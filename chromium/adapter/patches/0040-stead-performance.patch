@@ -1,0 +1,333 @@
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -32,6 +32,7 @@
+ #include "chrome/browser/mac/metrics.h"
+ #include "chrome/browser/ui/cocoa/main_menu_builder.h"
+ #include "chrome/browser/ui/cocoa/renderer_context_menu/chrome_swizzle_services_menu_updater.h"
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
+ #include "chrome/browser/updater/updater.h"
+ #include "chrome/common/channel_info.h"
+ #include "chrome/common/chrome_paths.h"
+@@ -92,6 +93,12 @@ int ChromeBrowserMainPartsMac::PreEarlyInitialization() {
+   }
+ 
+   [ChromeSwizzleServicesMenuUpdater install];
++
++  // Stead: begin verifying, loading and prewarming the GPUI shell before the
++  // resource bundle, menu, profile, and first browser window initialize.
++  if (stead::IsSteadShellRequested()) {
++    stead::PrewarmSteadShellLibrary();
++  }
+ 
+   return ChromeBrowserMainPartsPosix::PreEarlyInitialization();
+ }
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -502,6 +502,7 @@
+ #include "base/apple/foundation_util.h"
+ #include "chrome/browser/browser_process_platform_part_mac.h"
+ #include "chrome/browser/enterprise/platform_auth/platform_auth_proxying_url_loader_factory.h"
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
+ #include "chrome/common/chrome_version.h"
+ #include "components/soda/constants.h"
+ #include "sandbox/mac/sandbox_serializer.h"
+@@ -2029,6 +2030,15 @@ bool ChromeContentBrowserClient::
+     ShouldReuseAnyExistingProcessForNewMainFrameSiteInstance(
+         content::BrowserContext* browser_context,
+         const GURL& site_instance_original_url) {
++#if BUILDFLAG(IS_MAC)
++  // Stead: allow same-site HTTP/HTTPS tabs to share a renderer up to
++  // kProcessPerSiteMainFrameThreshold while preserving full cross-site
++  // isolation.
++  if (stead::IsSteadShellRequested() &&
++      site_instance_original_url.SchemeIsHTTPOrHTTPS()) {
++    return true;
++  }
++#endif
+   return prerender_utils::
+       ShouldReuseAnyExistingProcessForNewMainFrameSiteInstance(
+           browser_context, site_instance_original_url);
+@@ -2044,8 +2054,13 @@ bool ChromeContentBrowserClient::ShouldAllowProcessPerSiteForMultipleMainFrames(
+       DetermineIfDevToolsUserForProcessPerSite() || headless::IsHeadlessMode();
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  if (!stead::IsSteadShellRequested() && is_devtools_user &&
++      base::FeatureList::IsEnabled(features::kProcessPerSiteSkipDevtoolsUsers)) {
++#else
+   if (is_devtools_user && base::FeatureList::IsEnabled(
+                               features::kProcessPerSiteSkipDevtoolsUsers)) {
++#endif
+     return false;
+   }
+ #endif
+@@ -2114,6 +2129,13 @@ bool ChromeContentBrowserClient::ShouldUseSpareRenderProcessHost(
+ 
+ bool ChromeContentBrowserClient::CanBrowserContextUseSpareRenderProcessHost(
+     content::BrowserContext* browser_context) {
++#if BUILDFLAG(IS_MAC)
++  // Stead opens its native command bar on Cmd+T instead of a new-tab renderer,
++  // so keeping an idle spare renderer wastes memory and startup CPU.
++  if (stead::IsSteadShellRequested()) {
++    return false;
++  }
++#endif
+   // Navigations in TopChromeWebUIProfile never use a spare, since
+   // ShouldUseSpareRenderProcessHost() refuses it for that profile. Warming up
+   // a spare for it would replace the spare of the profile that the user
+--- a/chrome/browser/extensions/component_loader.cc
++++ b/chrome/browser/extensions/component_loader.cc
+@@ -33,6 +33,9 @@
+ #include "chrome/browser/extensions/glic_util.h"
+ #include "chrome/browser/extensions/profile_util.h"
+ #include "chrome/browser/profiles/profile.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
++#endif
+ #include "chrome/common/channel_info.h"
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/chrome_paths.h"
+@@ -550,6 +553,12 @@ void ComponentLoader::AddNetworkSpeechSynthesisExtension() {
+ }
+ 
+ void ComponentLoader::AddAimEligibilityExtension() {
++#if BUILDFLAG(IS_MAC)
++  // Stead does not expose Google AI Mode; skip its background extension.
++  if (stead::IsSteadShellRequested()) {
++    return;
++  }
++#endif
+   if (!base::FeatureList::IsEnabled(
+           omnibox::kAimEligibilityComponentExtension)) {
+     return;
+@@ -587,6 +596,12 @@ void ComponentLoader::AddNewTabPageExtension() {
+ }
+ 
+ void ComponentLoader::AddGlicExtension() {
++#if BUILDFLAG(IS_MAC)
++  // Stead does not ship Gemini Glic; skip its background service worker.
++  if (stead::IsSteadShellRequested()) {
++    return;
++  }
++#endif
+   if (IsApiGlicPrivateEnabled()) {
+     Add(IDR_GLIC_EXTENSION_MANIFEST,
+         base::FilePath(FILE_PATH_LITERAL("glic_extension")));
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -88,6 +88,9 @@
+ #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/permission_chip_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_view.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
++#endif
+ #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/ui/views/user_education/browser_help_bubble.h"
+@@ -195,6 +198,12 @@ constexpr int kPageActionDefaultIconEdgePadding = 4;
+ // Returns whether a location bar hosted by `browser` can show WebUI Omnibox
+ // popups.
+ bool CanHostWebUIOmnibox(BrowserWindowInterface* browser, bool is_popup_mode) {
++#if BUILDFLAG(IS_MAC)
++  // Stead's native GPUI command bar replaces Chromium's WebUI omnibox popup.
++  if (stead::IsSteadShellRequested()) {
++    return false;
++  }
++#endif
+   if (is_popup_mode) {
+     return false;
+   }
+--- a/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc
++++ b/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc
+@@ -19,6 +19,7 @@
+ #include "base/scoped_observation.h"
+ #include "base/strings/strcat.h"
+ #include "base/timer/timer.h"
++#include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/page_load_metrics/page_load_metrics_initialize.h"
+@@ -31,6 +32,9 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/stead/stead_shell_library.h"
++#endif
+ #include "chrome/browser/ui/webui/log_web_ui_url.h"
+ #include "chrome/browser/ui/webui/top_chrome/per_profile_webui_tracker.h"
+ #include "chrome/browser/ui/webui/top_chrome/preload_context.h"
+@@ -629,6 +633,13 @@ void WebUIContentsPreloadManager::LoadURLForContents(
+ 
+ bool WebUIContentsPreloadManager::ShouldPreloadForBrowserContext(
+     content::BrowserContext* browser_context) const {
++#if BUILDFLAG(IS_MAC)
++  // Stead replaces Chromium's stock top-chrome popups with its native GPUI
++  // shell, so preloading TopChrome WebUI spawns an unused renderer process.
++  if (stead::IsSteadShellRequested()) {
++    return false;
++  }
++#endif
+   // Don't preload if the feature is disabled.
+   if (!IsFeatureEnabled()) {
+     return false;
+--- a/content/common/features.cc
++++ b/content/common/features.cc
+@@ -519,6 +519,13 @@ BASE_FEATURE(kMainFrameProcessReuseAllowDevToolsAttached,
+ // even for IP and localhost pages.
+ // These pages are common targets for devtools.
+ BASE_FEATURE(kMainFrameProcessReuseAllowIPAndLocalhost,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++#if BUILDFLAG(IS_MAC)
++             // Stead: allow same-site reuse for local servers too; DevTools
++             // attachment is still checked per-process in
++             // IsBelowReuseResourceThresholds.
++             base::FEATURE_ENABLED_BY_DEFAULT);
++#else
++             base::FEATURE_DISABLED_BY_DEFAULT);
++#endif
+ 
+ // If this feature is enabled, media-device enumerations use a cache that is
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -1102,7 +1102,12 @@ BASE_FEATURE(kProcessPerSiteUpToMainFrameThreshold,
+ // Specifies the threshold for `kProcessPerSiteUpToMainFrameThreshold` feature.
+ constexpr base::FeatureParam<int> kProcessPerSiteMainFrameThreshold{
+     &kProcessPerSiteUpToMainFrameThreshold, "ProcessPerSiteMainFrameThreshold",
+-    2};
++#if BUILDFLAG(IS_MAC)
++    8
++#else
++    2
++#endif
++};
+ 
+ // Specifies the scaling factor for `kProcessPerSiteUpToMainFrameThreshold`
+ // feature. This factor will be multiplied to the calculated size of a top
+--- a/content/public/browser/render_process_host.h
++++ b/content/public/browser/render_process_host.h
+@@ -629,6 +629,10 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Sender,
+   // MockRenderProcessHost usage in tests.
+   virtual mojom::Renderer* GetRendererInterface() = 0;
+ 
++  // Asks a live renderer to purge idle caches and run GC/allocator reclamation
++  // without discarding documents or JavaScript state.
++  virtual void PurgeIdleMemory() {}
++
+   // Acquires the `mojom::RendererVariationsConfiguration` interface to the
+   // render process. This is for internal use only, and is only exposed here to
+   // support `MockRenderProcessHost` usage in tests.
+@@ -888,6 +892,10 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Sender,
+   // This forces a renderer that is running "in process" to shut down.
+   static void ShutDownInProcessRenderer();
+ 
++  // Reclaims idle PartitionAlloc pages in the browser process without
++  // discarding browser state.
++  static void PurgeBrowserIdleMemory();
++
+   // Allows iteration over all the RenderProcessHosts in the browser. Note
+   // that each host may not be active, and therefore may have nullptr channels.
+   static iterator AllHostsIterator();
+--- a/content/browser/renderer_host/render_process_host_impl.h
++++ b/content/browser/renderer_host/render_process_host_impl.h
+@@ -336,6 +336,7 @@ class CONTENT_EXPORT RenderProcessHostImpl
+   void DisableRefCounts() override;
+   bool AreRefCountsDisabled() override;
+   mojom::Renderer* GetRendererInterface() override;
++  void PurgeIdleMemory() override;
+   mojom::RendererVariationsConfiguration* GetRendererVariationsConfiguration()
+       override;
+ 
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -192,6 +192,10 @@
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "mojo/public/cpp/bindings/scoped_message_error_crash_key.h"
+ #include "net/cookies/cookie_setting_override.h"
++#include "partition_alloc/buildflags.h"
++#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
++#include "partition_alloc/memory_reclaimer.h"
++#endif
+ #include "sandbox/policy/switches.h"
+ #include "services/device/public/mojom/power_monitor.mojom.h"
+ #include "services/device/public/mojom/screen_orientation.mojom.h"
+@@ -252,6 +256,10 @@
+ #if BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_IOS_TVOS)
+ #include "content/browser/child_process_task_port_provider_mac.h"
+ #endif
++#if BUILDFLAG(IS_MAC)
++#include <libproc.h>
++#include <sys/resource.h>
++#endif
+ 
+ #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
+ #include "services/tracing/public/cpp/system_tracing_service.h"
+@@ -528,6 +536,23 @@ bool HasEnoughMemoryForAnotherMainFrame(RenderProcessHost* host,
+   //    Has Enough Room = (PMF + estimated_size) < process_memory_limit
+   uint64_t private_memory_footprint = host->GetPrivateMemoryFootprint();
+ 
++#if BUILDFLAG(IS_MAC)
++  if (private_memory_footprint == 0 && host->IsInitializedAndNotDead()) {
++    if (host->GetProcess().IsValid()) {
++      rusage_info_v4 ri = {};
++      if (proc_pid_rusage(host->GetProcess().Pid(), RUSAGE_INFO_V4,
++                          reinterpret_cast<rusage_info_t*>(&ri)) == 0) {
++        private_memory_footprint = ri.ri_phys_footprint;
++      }
++    }
++    if (private_memory_footprint == 0) {
++      // Freshly launched renderer whose OS footprint has not been polled yet;
++      // allow same-site reuse up to kProcessPerSiteMainFrameThreshold.
++      return true;
++    }
++  }
++#endif
++
+   // Zero indicates we didn't obtain a PMF so we should just deny it, because
+   // we cannot estimate the size of other frames currently assigned to a process
+   // (e.g., after a crash).
+@@ -3239,6 +3264,29 @@ mojom::Renderer* RenderProcessHostImpl::GetRendererInterface() {
+   return renderer_interface_.get();
+ }
+ 
++void RenderProcessHostImpl::PurgeIdleMemory() {
++  CHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (!IsInitializedAndNotDead() || !child_process_.is_bound()) {
++    return;
++  }
++  if (renderer_interface_.is_bound()) {
++    renderer_interface_->PurgeResourceCache(base::DoNothing());
++  }
++  child_process_->OnMemoryPressure(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
++  GetUIThreadTaskRunner({})->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::WeakPtr<RenderProcessHostImpl> self) {
++            if (self && self->IsInitializedAndNotDead() &&
++                self->child_process_.is_bound()) {
++              self->child_process_->OnMemoryPressure(
++                  base::MEMORY_PRESSURE_LEVEL_NONE);
++            }
++          },
++          instance_weak_factory_.GetWeakPtr()),
++      base::Milliseconds(250));
++}
++
+ mojom::RendererVariationsConfiguration*
+ RenderProcessHostImpl::GetRendererVariationsConfiguration() {
+   if (!channel_) {
+@@ -5330,6 +5378,13 @@ void RenderProcessHost::ShutDownInProcessRenderer() {
+   RenderProcessHostImpl::ShutDownInProcessRenderer();
+ }
+ 
++// static
++void RenderProcessHost::PurgeBrowserIdleMemory() {
++#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
++  ::partition_alloc::MemoryReclaimer::Instance()->ReclaimAll();
++#endif
++}
++
+ // static
+ RenderProcessHost::iterator RenderProcessHost::AllHostsIterator() {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M152);

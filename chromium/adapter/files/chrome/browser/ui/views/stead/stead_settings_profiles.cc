@@ -12,6 +12,7 @@
 // them in order: {id, name, color, profile (its path)}.
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,6 +24,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ref_counted_memory.h"
+#include "base/no_destructor.h"
 #include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/strings/string_util.h"
@@ -75,14 +77,21 @@ std::string AvatarPng(const ProfileAttributesEntry& entry) {
       entry.GetAvatarIconIndex() == profiles::GetPlaceholderAvatarIndex()) {
     return std::string();
   }
-  const gfx::Image& image = ui::ResourceBundle::GetSharedInstance().GetImageNamed(
-      profiles::GetDefaultAvatarIconResourceIDAtIndex(
-          entry.GetAvatarIconIndex()));
-  if (image.IsEmpty()) {
-    return std::string();
+  const int resource_id =
+      profiles::GetDefaultAvatarIconResourceIDAtIndex(entry.GetAvatarIconIndex());
+  static base::NoDestructor<std::map<int, std::string>> cache;
+  if (auto it = cache->find(resource_id); it != cache->end()) {
+    return it->second;
   }
-  scoped_refptr<base::RefCountedMemory> bytes = image.As1xPNGBytes();
-  return bytes ? base::Base64Encode(*bytes) : std::string();
+  const gfx::Image& image =
+      ui::ResourceBundle::GetSharedInstance().GetImageNamed(resource_id);
+  std::string encoded;
+  if (!image.IsEmpty()) {
+    if (scoped_refptr<base::RefCountedMemory> bytes = image.As1xPNGBytes()) {
+      encoded = base::Base64Encode(*bytes);
+    }
+  }
+  return (*cache).emplace(resource_id, std::move(encoded)).first->second;
 }
 
 class Profiles : public Section, public ProfileAttributesStorageObserver {
