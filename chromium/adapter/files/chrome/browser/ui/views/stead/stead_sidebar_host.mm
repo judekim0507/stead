@@ -55,6 +55,7 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/split_tabs/split_tab_id.h"
+#include "components/tabs/public/split_tab_data.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -2843,9 +2844,22 @@ void SteadSidebarHost::RunTabCommand(uint64_t tab_id, TabCommand which) {
       }
       if (which == TabCommand::kSwapSplit) {
         model->ReverseTabsInSplit(*split);
-      } else {
-        model->RemoveSplit(*split);
+        return;
       }
+      // A pane still empty has nothing to stand on its own: it closes, and
+      // the page beside it goes on alone.
+      if (split_tabs::SplitTabData* const data = model->GetSplitData(*split)) {
+        for (tabs::TabInterface* const pane : data->ListTabs()) {
+          if (IsSplitPicker(pane)) {
+            const int at = model->GetIndexOfTab(pane);
+            if (model->ContainsIndex(at)) {
+              model->CloseWebContentsAt(at, TabCloseTypes::CLOSE_USER_GESTURE);
+              return;
+            }
+          }
+        }
+      }
+      model->RemoveSplit(*split);
       return;
     }
     case TabCommand::kCopyLink:
