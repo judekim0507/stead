@@ -2165,12 +2165,21 @@ impl Browser {
         } else {
             let vb = self.viewport_bounds.get();
             let top = rect.y + (rect.h - ROW_HEIGHT) / 2.;
-            let slot = ((top - f32::from(vb.origin.y) + self.offset - LIST_TOP) / PITCH)
-                .round()
-                .clamp(0., others(Zone::Tabs) as f32);
+            let raw = (top - f32::from(vb.origin.y) + self.offset - LIST_TOP) / PITCH;
+            let mut slot = raw.round().clamp(0., others(Zone::Tabs) as f32) as usize;
+            // Never between a split's two rows, which would break it up:
+            // before it or after, whichever is nearer.
+            let rest: Vec<&Item> = self.tabs.iter().filter(|item| !drag.holds(item.id)).collect();
+            if slot > 0
+                && let (Some(above), Some(below)) = (rest.get(slot - 1), rest.get(slot))
+                && above.site.split != 0
+                && above.site.split == below.site.split
+            {
+                slot = if raw < slot as f32 { slot - 1 } else { slot + 1 };
+            }
             Target {
                 zone: Zone::Tabs,
-                index: slot as usize,
+                index: slot,
             }
         }
     }

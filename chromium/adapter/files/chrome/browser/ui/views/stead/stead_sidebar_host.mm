@@ -3912,10 +3912,22 @@ void SteadSidebarHost::HandleAction(std::string action,
         MoveSplit(index, *to);
         return;
       }
+      // Never between a split's two tabs, which would break it up: after
+      // them. `to` counts the strip without this tab.
+      int dest = std::min(*to, model->count() - 1);
+      const auto without = [&](int i) {
+        return model->GetTabAtIndex(i < index ? i : i + 1);
+      };
+      if (dest > 0 && dest < model->count() - 1) {
+        const std::optional<split_tabs::SplitTabId> above =
+            without(dest - 1)->GetSplit();
+        if (above && above == without(dest)->GetSplit()) {
+          ++dest;
+        }
+      }
       // TabStripModel keeps pinned tabs ahead of the rest and groups
       // contiguous; it constrains the destination accordingly.
-      model->MoveWebContentsAt(index, std::min(*to, model->count() - 1),
-                               /*select_after_move=*/false);
+      model->MoveWebContentsAt(index, dest, /*select_after_move=*/false);
       return;
     }
     case ActionType::kSplit: {
