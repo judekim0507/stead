@@ -1659,6 +1659,20 @@ bool SteadSidebarHost::HandleShortcut(NSEvent* event) {
     }
     return true;
   }
+  // Control-1 to 9 turn to the window's first to ninth space, as in Arc.
+  if (flags == NSEventModifierFlagControl && key.length == 1 &&
+      [key characterAtIndex:0] >= '1' && [key characterAtIndex:0] <= '9') {
+    const size_t number = [key characterAtIndex:0] - '1';
+    const std::vector<SpaceInfo> spaces =
+        browser_->GetProfile()->IsRegularProfile()
+            ? ListedSpaces()
+            : SpacesFor(browser_->GetProfile());
+    if (!event.ARepeat && number < spaces.size() &&
+        spaces[number].id != space_) {
+      TurnTo(spaces[number], /*new_tab=*/false, /*tab_id=*/0);
+    }
+    return true;
+  }
   // A new tab starts as the command bar; what it opens is the tab.
   if (flags == NSEventModifierFlagCommand && [key isEqualToString:@"t"]) {
     if (!event.ARepeat) {
@@ -2056,6 +2070,15 @@ void SteadSidebarHost::OnTabStripModelChanged(
   if (selection.active_tab_changed() && selection.new_tab &&
       change.type() != TabStripModelChange::kRemoved) {
     FollowTab(selection.new_tab->GetContents());
+  }
+  // Each space's tab used last, for turning back to it by its number.
+  if (selection.active_tab_changed() && selection.new_tab) {
+    content::WebContents* const shown = selection.new_tab->GetContents();
+    const int at = tab_strip_model->GetIndexOfWebContents(shown);
+    if (shown && !IsEmptyTab(shown) && tab_strip_model->ContainsIndex(at) &&
+        !tab_strip_model->IsTabPinned(at) && !SpaceOf(shown).empty()) {
+      last_tabs_[SpaceOf(shown)] = TabId(selection.new_tab);
+    }
   }
   if (change.type() == TabStripModelChange::kRemoved ||
       (selection.active_tab_changed() && selection.new_tab &&
@@ -3689,6 +3712,13 @@ void SteadSidebarHost::Present(Profile* profile,
     return;
   }
   ++turn_;
+  // The space left keeps the tab it showed, to come back to.
+  if (tabs::TabInterface* const shown = model->GetActiveTab();
+      shown && !IsEmptyTab(shown->GetContents()) &&
+      !model->IsTabPinned(model->active_index()) &&
+      SpaceOf(shown->GetContents()) == space_) {
+    last_tabs_[space_] = TabId(shown);
+  }
   if (profile != CurrentProfile()) {
     ResetSuggestions();
     current_profile_ = profile->GetWeakPtr();
@@ -3703,8 +3733,21 @@ void SteadSidebarHost::Present(Profile* profile,
         model->GetWebContentsAt(next)->GetBrowserContext() != profile ||
         (!model->IsTabPinned(next) &&
          SpaceOf(model->GetWebContentsAt(next)) != space)) {
-      next = NearestInSpace(std::max(0, model->active_index()),
-                            TabStripModel::kNoTab);
+      // Unnamed (Control-1 to 9), the space's tab used last.
+      next = TabStripModel::kNoTab;
+      if (auto last = last_tabs_.find(space); last != last_tabs_.end()) {
+        next = ResolveTab(last->second, /*allow_active=*/false);
+        if (model->ContainsIndex(next) &&
+            (model->IsTabPinned(next) ||
+             SpaceOf(model->GetWebContentsAt(next)) != space ||
+             model->GetWebContentsAt(next)->GetBrowserContext() != profile)) {
+          next = TabStripModel::kNoTab;
+        }
+      }
+      if (!model->ContainsIndex(next)) {
+        next = NearestInSpace(std::max(0, model->active_index()),
+                              TabStripModel::kNoTab);
+      }
     }
     if (model->ContainsIndex(next)) {
       model->ActivateTabAt(next);

@@ -220,6 +220,8 @@ class SteadSidebarHost : public TabStripModelObserver,
   std::vector<int> ShownTabs() const;
   static SteadSidebarHost* For(const BrowserWindowInterface* browser);
   void OpenTabSearch();
+  // Each space's tab used last, by id.
+  std::map<std::string, uint64_t> last_tabs_;
 
   // Spaces, from the shell's + and a dot's right click, at `x, y` in the
   // shell's points: a popover naming a new space, with its color and whether
