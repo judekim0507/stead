@@ -4,18 +4,22 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import AppKit
+import Combine
 import SwiftUI
 
 /// A window of its own, as in System Settings: the sidebar runs under the
 /// titlebar and the page's title sits level with the window controls.
 @MainActor
-final class SettingsWindow: NSObject, NSWindowDelegate {
+final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate,
+    NSToolbarItemValidation
+{
     static let shared = SettingsWindow()
 
     static let size = NSSize(width: 720, height: 600)
     static let titlebar: CGFloat = 52
 
     private var window: NSWindow?
+    private var watching: AnyCancellable?
 
     func show() {
         let window = self.window ?? make()
@@ -44,9 +48,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
-        // An empty unified toolbar gives the titlebar its full height, so the
-        // window controls line up with the page title.
+        // A unified toolbar gives the titlebar its full height, so the window
+        // controls line up with the page title. It holds only Back and
+        // Forward, at the trailing end: AppKit's own pill of glass.
         let toolbar = NSToolbar(identifier: "dev.stead.settings")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
         window.toolbarStyle = .unified
         window.minSize = NSSize(width: 640, height: 460)
@@ -62,6 +70,58 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName("SteadSettings")
         return window
     }
+
+    // MARK: Back and Forward
+
+    private static let navigation = NSToolbarItem.Identifier("dev.stead.settings.navigation")
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, Self.navigation]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, Self.navigation]
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        guard identifier == Self.navigation else { return nil }
+        let back = arrow("chevron.left", "Back", #selector(goBack))
+        let forward = arrow("chevron.right", "Forward", #selector(goForward))
+        let group = NSToolbarItemGroup(itemIdentifier: identifier)
+        group.subitems = [back, forward]
+        group.label = "Back/Forward"
+        // AppKit asks validateToolbarItem; a step either way asks again.
+        let store = Store.shared
+        watching = store.$back.combineLatest(store.$forward)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _ in self?.window?.toolbar?.validateVisibleItems() }
+        return group
+    }
+
+    private func arrow(_ symbol: String, _ label: String, _ action: Selector) -> NSToolbarItem {
+        let item = NSToolbarItem(itemIdentifier: .init("dev.stead.settings." + label))
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        item.label = label
+        item.toolTip = label
+        item.isBordered = true
+        item.target = self
+        item.action = action
+        return item
+    }
+
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        return switch item.action {
+        case #selector(goBack): !Store.shared.back.isEmpty
+        case #selector(goForward): !Store.shared.forward.isEmpty
+        default: true
+        }
+    }
+
+    @objc private func goBack() { Store.shared.goBack() }
+    @objc private func goForward() { Store.shared.goForward() }
 
     func windowDidBecomeKey(_ notification: Notification) {
         // Values can change behind the window, such as the default browser.
@@ -79,6 +139,15 @@ private final class KeyWindow: NSWindow {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, event.charactersIgnoringModifiers == "w" {
             performClose(nil)
+            return true
+        }
+        // Back and Forward, as in Finder and System Settings.
+        if flags == .command, event.charactersIgnoringModifiers == "[" {
+            Store.shared.goBack()
+            return true
+        }
+        if flags == .command, event.charactersIgnoringModifiers == "]" {
+            Store.shared.goForward()
             return true
         }
         return super.performKeyEquivalent(with: event)

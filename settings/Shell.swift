@@ -527,38 +527,6 @@ private struct SidebarRow: View {
 
 // MARK: - Detail
 
-/// Back and Forward through the pages shown, as in System Settings.
-private struct HistoryButtons: View {
-    @EnvironmentObject var store: Store
-
-    var body: some View {
-        // One pill of glass, as a toolbar's back and forward.
-        HStack(spacing: 0) {
-            arrow("chevron.left", "Back", enabled: !store.back.isEmpty, key: "[") { store.goBack() }
-            arrow("chevron.right", "Forward", enabled: !store.forward.isEmpty, key: "]") { store.goForward() }
-        }
-        .padding(.horizontal, 3)
-        .glassCapsule()
-    }
-
-    private func arrow(
-        _ symbol: String, _ label: String, enabled: Bool, key: KeyEquivalent, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 30, height: 28)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(enabled ? .primary : .tertiary)
-        .disabled(!enabled)
-        .keyboardShortcut(key, modifiers: .command)
-        .help(label)
-        .accessibilityLabel(label)
-    }
-}
-
 private struct Detail: View {
     @EnvironmentObject var store: Store
 
@@ -621,10 +589,10 @@ private struct Detail: View {
                         .font(.system(size: 15, weight: .bold))
                 }
                 Spacer()
-                HistoryButtons()
             }
             .padding(.leading, 20)
-            .padding(.trailing, 14)
+            // Clear of Back and Forward, which the window's toolbar holds.
+            .padding(.trailing, 96)
         }
     }
 }
