@@ -207,6 +207,11 @@ std::optional<std::string> NativeSettingsPageFor(const GURL& url) {
   if (url.host() == chrome::kChromeUIExtensionsHost) {
     return NativeExtensionsPageFor(url);
   }
+  // chrome://help, which About Stead opens, is rewritten to
+  // chrome://settings/help, but tabs still show it.
+  if (url.host() == chrome::kChromeUIHelpHost) {
+    return "about";
+  }
   if (url.host() == chrome::kChromeUIHistoryHost) {
     return "history";
   }

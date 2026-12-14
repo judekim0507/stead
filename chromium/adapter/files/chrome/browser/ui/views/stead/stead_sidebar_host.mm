@@ -72,6 +72,7 @@
 #include "chrome/browser/ui/views/stead/stead_space_tag.h"
 #include "chrome/browser/ui/views/stead/stead_spaces.h"
 #include "chrome/browser/ui/views/stead/stead_settings.h"
+#include "chrome/browser/ui/views/stead/stead_settings_redirect.h"
 #include "base/time/time.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "ui/base/base_window.h"
@@ -2987,7 +2988,10 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     if (IsEmptyTab(contents)) {
       // Something was opened in it (from the address field): it is a tab
       // of the space shown now, and another blank one takes its place.
-      if (contents->GetVisibleURL() != GURL(url::kAboutBlankURL)) {
+      // Not for a page Settings shows instead (About Stead, History): that
+      // navigation is cancelled, and the blank page stays.
+      if (contents->GetVisibleURL() != GURL(url::kAboutBlankURL) &&
+          !NativeSettingsPageFor(contents->GetVisibleURL())) {
         contents->SetPageBaseBackgroundColor(std::nullopt);
         PlaceInSpace(contents);
         pruning_.insert(TabId(tab));
