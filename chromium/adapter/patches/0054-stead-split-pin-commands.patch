@@ -1,0 +1,19 @@
+--- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+@@ -517,6 +517,16 @@
+       break;
+   }
+ 
++  // Stead: pinned tiles stay out of splits, and splits out of the pinned
++  // tiles: either would put a split in every space.
++  if ((tag == IDC_WINDOW_PIN_TAB || tag == IDC_NEW_SPLIT_TAB) &&
++      browser_view_->IsSteadSidebarCollapsed().has_value()) {
++    if (tabs::TabInterface* tab = browser->tab_strip_model()->GetActiveTab();
++        tab && (tag == IDC_WINDOW_PIN_TAB ? tab->IsSplit() : tab->IsPinned())) {
++      result->enable = false;
++    }
++  }
++
+   // If the item is toggleable, find its toggle state and
+   // try to update it.  This is a little awkward, but the alternative is
+   // to check after a commandDispatch, which seems worse.
