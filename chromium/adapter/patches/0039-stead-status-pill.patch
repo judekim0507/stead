@@ -1,0 +1,216 @@
+--- a/chrome/browser/ui/views/status_bubble_views.cc
++++ b/chrome/browser/ui/views/status_bubble_views.cc
+@@ -14,6 +14,8 @@
+ #include "base/functional/bind.h"
+ #include "base/i18n/rtl.h"
+ #include "base/location.h"
++#include "base/command_line.h"
++#include "base/no_destructor.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -61,6 +63,10 @@
+ #include "ash/public/cpp/window_properties.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include <CoreFoundation/CoreFoundation.h>
++#endif
++
+ namespace {
+ 
+ // The roundedness of the edges of our bubble.
+@@ -91,9 +97,55 @@
+ // How long to delay before destroying an unused status bubble widget.
+ constexpr auto kDestroyPopupDelay = base::Seconds(10);
+ 
++// Stead hangs the bubble off the page as a small floating pill, inset from
++// the page's rounded corner, the way the fullscreen HUD floats, instead of a
++// slab squared against the window's edge.
++bool IsSteadShell() {
++#if BUILDFLAG(IS_MAC)
++  static const bool stead = [] {
++    const auto* command = base::CommandLine::ForCurrentProcess();
++    if (command->HasSwitch("disable-stead-shell")) {
++      return false;
++    }
++    if (command->HasSwitch("stead-shell")) {
++      return true;
++    }
++    const CFTypeRef value = CFBundleGetValueForInfoDictionaryKey(
++        CFBundleGetMainBundle(), CFSTR("SteadShell"));
++    return value && CFGetTypeID(value) == CFBooleanGetTypeID() &&
++           CFBooleanGetValue(static_cast<CFBooleanRef>(value));
++  }();
++  return stead;
++#else
++  return false;
++#endif
++}
++
++// The pill's gap from the page's edges, its text's side padding and its
++// height beyond the text's.
++constexpr int kSteadInset = 6;
++constexpr int kSteadTextPadding = 9;
++constexpr int kSteadVerticalPadding = 9;
++constexpr SkColor kSteadFill = SkColorSetARGB(0xeb, 0x1c, 0x1c, 0x1e);
++constexpr SkColor kSteadRim = SkColorSetARGB(0x2e, 0xff, 0xff, 0xff);
++constexpr SkColor kSteadText = SkColorSetARGB(0xd9, 0xff, 0xff, 0xff);
++
+ const gfx::FontList& GetFont() {
+-  return views::TypographyProvider::Get().GetFont(views::style::CONTEXT_LABEL,
+-                                                  views::style::STYLE_PRIMARY);
++  const gfx::FontList& label = views::TypographyProvider::Get().GetFont(
++      views::style::CONTEXT_LABEL, views::style::STYLE_PRIMARY);
++  if (IsSteadShell()) {
++    static const base::NoDestructor<gfx::FontList> stead(
++        label.DeriveWithSizeDelta(-1));
++    return *stead;
++  }
++  return label;
++}
++
++// The room the text leaves on both sides together.
++int HorizontalPadding() {
++  return IsSteadShell() ? kSteadTextPadding * 2
++                        : (StatusBubbleViews::kShadowThickness +
++                           kTextHorizPadding) * 2 + 1;
+ }
+ 
+ }  // namespace
+@@ -253,6 +305,11 @@
+   // repaint which should not happen in the constructor.
+   SetTextLabelColors(text.get());
+   text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  if (IsSteadShell()) {
++    text->SetFontList(GetFont());
++    text->SetAutoColorReadabilityEnabled(false);
++    text->SetSubpixelRenderingEnabled(false);
++  }
+   text_ = AddChildView(std::move(text));
+ 
+   paint_as_active_subscription_ =
+@@ -268,6 +325,9 @@
+ }
+ 
+ gfx::Insets StatusView::GetInsets() const {
++  if (IsSteadShell()) {
++    return gfx::Insets::VH(0, kSteadTextPadding);
++  }
+   return gfx::Insets::VH(kShadowThickness,
+                          kShadowThickness + kTextHorizPadding);
+ }
+@@ -461,6 +521,11 @@
+ }
+ 
+ void StatusView::SetTextLabelColors(views::Label* text) {
++  if (IsSteadShell()) {
++    text->SetBackgroundColor(SK_ColorTRANSPARENT);
++    text->SetEnabledColor(kSteadText);
++    return;
++  }
+   const auto* color_provider = status_bubble_->base_view()->GetColorProvider();
+   const bool active =
+       status_bubble_->base_view()->GetWidget()->ShouldPaintAsActive();
+@@ -477,6 +542,29 @@
+ void StatusView::OnPaint(gfx::Canvas* canvas) {
+   gfx::ScopedCanvas scoped(canvas);
+   float scale = canvas->UndoDeviceScaleFactor();
++
++  if (IsSteadShell()) {
++    // A pill, rounded all round wherever it sits, with a faint light rim.
++    gfx::RectF pill{gfx::SizeF(gfx::ScaleToRoundedSize(size(), scale))};
++    const float pill_radius = pill.height() / 2;
++    cc::PaintFlags fill;
++    fill.setAntiAlias(true);
++    fill.setColor(kSteadFill);
++    canvas->sk_canvas()->drawRRect(
++        SkRRect::MakeRectXY(gfx::RectFToSkRect(pill), pill_radius, pill_radius),
++        fill);
++    pill.Inset(0.5f);
++    cc::PaintFlags rim;
++    rim.setAntiAlias(true);
++    rim.setStyle(cc::PaintFlags::kStroke_Style);
++    rim.setStrokeWidth(1);
++    rim.setColor(kSteadRim);
++    canvas->sk_canvas()->drawRRect(
++        SkRRect::MakeRectXY(gfx::RectFToSkRect(pill), pill_radius - 0.5f,
++                            pill_radius - 0.5f),
++        rim);
++    return;
++  }
+   const float radius = kBubbleCornerRadius * scale;
+ 
+   std::array<SkVector, 4> rad{};
+@@ -787,6 +875,12 @@
+ }
+ 
+ void StatusBubbleViews::Reposition() {
++  if (IsSteadShell()) {
++    const int height = GetPreferredHeight();
++    SetBounds(kSteadInset, base_view_->bounds().height() - height - kSteadInset,
++              base_view_->bounds().width() / 3, height);
++    return;
++  }
+   // Overlap the client edge that's shown in restored mode, or when there is no
+   // client edge this makes the bubble snug with the corner of the window.
+   int overlap = kShadowThickness;
+@@ -809,7 +903,8 @@
+ }
+ 
+ int StatusBubbleViews::GetPreferredHeight() {
+-  return GetFont().GetHeight() + kTotalVerticalPadding;
++  return GetFont().GetHeight() +
++         (IsSteadShell() ? kSteadVerticalPadding : kTotalVerticalPadding);
+ }
+ 
+ void StatusBubbleViews::SetBounds(int x, int y, int w, int h) {
+@@ -830,7 +925,7 @@
+   // Get the width of the elided url
+   int elided_url_width = gfx::GetStringWidth(url_string, GetFont());
+   // Add proper paddings
+-  return elided_url_width + (kShadowThickness + kTextHorizPadding) * 2 + 1;
++  return elided_url_width + HorizontalPadding();
+ }
+ 
+ void StatusBubbleViews::SetStatus(const std::u16string& status_text) {
+@@ -885,7 +980,7 @@
+ 
+   // Set Elided Text corresponding to the GURL object.
+   int text_width = static_cast<int>(
+-      size_.width() - (kShadowThickness + kTextHorizPadding) * 2 - 1);
++      size_.width() - HorizontalPadding());
+   url_text_ = url_formatter::ElideUrl(url, GetFont(), text_width);
+ 
+   // Get the width of the URL if the bubble width is the maximum size.
+@@ -986,6 +1081,19 @@
+ 
+   // If the mouse is in a position where we think it would move the
+   // status bubble, figure out where and how the bubble should be moved.
++  if (IsSteadShell()) {
++    // Stead's pill never slides off the page: when the pointer comes near,
++    // it crosses to the page's other corner, and comes back once it leaves.
++    const bool near = relative_location.y() > -kMousePadding &&
++                      relative_location.x() < size_.width() + kMousePadding;
++    offset_ = 0;
++    const int x = near ? window_width - (position_.x() + size_.width())
++                       : position_.x();
++    popup_->SetBounds(gfx::Rect(top_left.x() + x, top_left.y() + position_.y(),
++                                size_.width(), size_.height()));
++    return;
++  }
++
+   if (relative_location.y() > -kMousePadding &&
+       relative_location.x() < size_.width() + kMousePadding) {
+     int offset = kMousePadding + relative_location.y();
+@@ -1082,8 +1190,8 @@
+ int StatusBubbleViews::GetMaxStatusBubbleWidth() {
+   const ui::NativeTheme* theme = base_view_->GetNativeTheme();
+   return static_cast<int>(
+-      std::max(0, base_view_->bounds().width() -
+-                      (kShadowThickness + kTextHorizPadding) * 2 - 1 -
++      std::max(0, base_view_->bounds().width() - HorizontalPadding() -
++                      (IsSteadShell() ? kSteadInset * 2 : 0) -
+                       views::ScrollBarViews::GetVerticalScrollBarWidth(theme)));
+ }
+ 
