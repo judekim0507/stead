@@ -1,0 +1,101 @@
+--- a/components/fullscreen_control/subtle_notification_view.cc
++++ b/components/fullscreen_control/subtle_notification_view.cc
+@@ -18,9 +18,11 @@
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/resource/resource_bundle.h"
++#include "ui/gfx/font.h"
+ #include "ui/gfx/font_list.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/background.h"
+ #include "ui/views/border.h"
+ #include "ui/views/bubble/bubble_border.h"
+ #include "ui/views/controls/label.h"
+@@ -33,32 +35,34 @@
+ // Space between the site info label.
+ const int kMiddlePaddingPx = 30;
+ 
+-const int kOuterPaddingHorizPx = 40;
+-const int kOuterPaddingVertPx = 8;
++// Stead: a macOS HUD's padding, not Chrome's wide slab.
++const int kOuterPaddingHorizPx = 18;
++const int kOuterPaddingVertPx = 6;
+ 
+ // Spacing around the key name.
+ const int kKeyNameMarginHorizPx = 7;
+ const int kKeyNameBorderPx = 1;
+-const int kKeyNameCornerRadius = 2;
++const int kKeyNameCornerRadius = 5;  // Stead: rounded like a keycap.
+ const int kKeyNamePaddingPx = 5;
+ 
+ // Spacing between the key name and image, if any.
+ const int kKeyNameImageSpacingPx = 3;
+ 
+-// The context used to obtain typography for the instruction text. It's not
+-// really a dialog, but a dialog title is a good fit.
+-constexpr int kInstructionTextContext = views::style::CONTEXT_DIALOG_TITLE;
++// The context used to obtain typography for the instruction text. Stead: the
++// Mac's 13-point label text, as in its own HUDs, not a dialog title.
++constexpr int kInstructionTextContext = views::style::CONTEXT_LABEL;
++
++// Stead: the HUD's plate, a dark translucent capsule with a faint rim, and
++// the colour its keycaps and text are drawn in.
++constexpr SkColor kSteadHudColor = SkColorSetARGB(0xe0, 0x1c, 0x1c, 0x1e);
++constexpr SkColor kSteadHudRimColor = SkColorSetARGB(0x2e, 0xff, 0xff, 0xff);
++constexpr SkColor kSteadKeyColor = SkColorSetARGB(0x99, 0xff, 0xff, 0xff);
++// Larger than half any height the HUD takes: its ends are round.
++constexpr float kSteadHudRadius = 100;
+ 
+ // Delimiter indicating there should be a segment displayed as a keyboard key.
+ constexpr char16_t kKeyNameDelimiter[] = u"|";
+ 
+-// Returns the background color to use for the notification.
+-ui::ColorId GetSubtleNotificationBackgroundColor() {
+-  return base::FeatureList::IsEnabled(features::kFullscreenBubbleShowOpaque)
+-             ? color::kFullscreenNotificationOpaqueBackgroundColor
+-             : color::kFullscreenNotificationTransparentBackgroundColor;
+-}
+-
+ }  // namespace
+ 
+ // Class containing the instruction text. Contains fancy styling on the keyboard
+@@ -166,7 +170,11 @@
+ 
+   views::Label* label = new views::Label(text, kInstructionTextContext);
+   label->SetEnabledColor(kForegroundColor);
+-  label->SetBackgroundColor(GetSubtleNotificationBackgroundColor());
++  // Stead: medium weight over the translucent plate, without subpixel AA.
++  label->SetFontList(
++      label->font_list().DeriveWithWeight(gfx::Font::Weight::MEDIUM));
++  label->SetBackgroundColor(kSteadHudColor);
++  label->SetSubpixelRenderingEnabled(false);
+ 
+   if (!format_as_key) {
+     DCHECK(!key_image);
+@@ -186,7 +194,7 @@
+   key->AddChildViewRaw(label);
+   // The key name has a border around it.
+   std::unique_ptr<views::Border> border(views::CreateRoundedRectBorder(
+-      kKeyNameBorderPx, kKeyNameCornerRadius, kForegroundColor));
++      kKeyNameBorderPx, kKeyNameCornerRadius, kSteadKeyColor));
+   key->SetBorder(std::move(border));
+   AddChildViewRaw(key);
+ }
+@@ -202,11 +210,11 @@
+ END_METADATA
+ 
+ SubtleNotificationView::SubtleNotificationView() : instruction_view_(nullptr) {
+-  auto bubble_border = std::make_unique<views::BubbleBorder>(
+-      views::BubbleBorder::NONE, views::BubbleBorder::NO_SHADOW);
+-  bubble_border->set_background_color(GetSubtleNotificationBackgroundColor());
+-  SetBackground(std::make_unique<views::BubbleBackground>(bubble_border.get()));
+-  SetBorder(std::move(bubble_border));
++  // Stead: a rounded HUD, as macOS draws its own, not Chrome's slab.
++  SetBackground(views::CreateRoundedRectBackground(
++      kSteadHudColor, kSteadHudRadius, /*for_border_thickness=*/1));
++  SetBorder(views::CreateRoundedRectBorder(1, kSteadHudRadius,
++                                           kSteadHudRimColor));
+ 
+   instruction_view_ = new InstructionView(std::u16string());
+ 
