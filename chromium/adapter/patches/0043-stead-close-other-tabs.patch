@@ -1,0 +1,27 @@
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -2064,12 +2064,24 @@
+ }
+ 
+ void CloseTabsToRight(BrowserWindowInterface* browser) {
++#if BUILDFLAG(IS_MAC)
++  // Stead: the strip holds every space's tabs; only the shown space's close.
++  if (stead::SteadSidebarHost::CloseOtherTabs(browser, /*below=*/true)) {
++    return;
++  }
++#endif
+   browser->GetTabStripModel()->ExecuteContextMenuCommand(
+       browser->GetTabStripModel()->active_index(),
+       TabStripModel::CommandCloseTabsToRight);
+ }
+ 
+ void CloseOtherTabs(BrowserWindowInterface* browser) {
++#if BUILDFLAG(IS_MAC)
++  // Stead: the strip holds every space's tabs; only the shown space's close.
++  if (stead::SteadSidebarHost::CloseOtherTabs(browser, /*below=*/false)) {
++    return;
++  }
++#endif
+   browser->GetTabStripModel()->ExecuteContextMenuCommand(
+       browser->GetTabStripModel()->active_index(),
+       TabStripModel::CommandCloseOtherTabs);

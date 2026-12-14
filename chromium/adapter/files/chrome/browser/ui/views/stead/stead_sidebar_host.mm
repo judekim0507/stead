@@ -2450,8 +2450,10 @@ void SteadSidebarHost::RunTabCommand(uint64_t tab_id, TabCommand which) {
         return;
       }
       // Within this space: the strip holds every space's tabs. The tab
-      // stays and shows, so none of another space is picked to follow.
-      const std::string space = SpaceOf(contents);
+      // stays and shows, so none of another space is picked to follow. A
+      // pinned tile's are the tabs of the space shown.
+      const std::string space =
+          model->IsTabPinned(index) ? space_ : SpaceOf(contents);
       std::vector<content::WebContents*> closing;
       for (int i = 0; i < model->count(); ++i) {
         if (i != index && !model->IsTabPinned(i) &&
@@ -2794,6 +2796,20 @@ bool SteadSidebarHost::SelectNumberedTab(BrowserWindowInterface* browser,
     model->ActivateTabAt(shown.back());
   } else if (number < static_cast<int>(shown.size())) {
     model->ActivateTabAt(shown[static_cast<size_t>(number)]);
+  }
+  return true;
+}
+
+// static
+bool SteadSidebarHost::CloseOtherTabs(BrowserWindowInterface* browser,
+                                      bool below) {
+  SteadSidebarHost* const host = For(browser);
+  if (!host) {
+    return false;
+  }
+  if (tabs::TabInterface* const tab = browser->GetTabStripModel()->GetActiveTab()) {
+    host->RunTabCommand(TabId(tab), below ? TabCommand::kCloseBelow
+                                          : TabCommand::kCloseOthers);
   }
   return true;
 }

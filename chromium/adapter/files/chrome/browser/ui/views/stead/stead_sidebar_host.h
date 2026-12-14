@@ -145,6 +145,9 @@ class SteadSidebarHost : public TabStripModelObserver,
   // tabs, every space's, the last used first, for typing to find one. False
   // when the window has no sidebar, for Chrome's tab search.
   static bool SearchTabs(BrowserWindowInterface* browser);
+  // Tab › Close Other Tabs and Close Tabs Below, from the menu bar: as the
+  // tab menu's, kept to the space shown. False without a sidebar.
+  static bool CloseOtherTabs(BrowserWindowInterface* browser, bool below);
   static bool OpenInProfile(Profile* profile, const GURL& url);
   static bool OwnsWindow(const base::FilePath& path);
   static bool LeaveProfile(const base::FilePath& path);
