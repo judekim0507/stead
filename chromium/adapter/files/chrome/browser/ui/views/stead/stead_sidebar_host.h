@@ -161,9 +161,9 @@ class SteadSidebarHost : public TabStripModelObserver,
   // Tab › Close Other Tabs and Close Tabs Below, from the menu bar: as the
   // tab menu's, kept to the space shown. False without a sidebar.
   static bool CloseOtherTabs(BrowserWindowInterface* browser, bool below);
-  // Whether `tab`'s window lists it: in a window with a sidebar, only the
-  // shown space's tabs and pinned tiles, never the hidden blank tab. For
-  // Chrome's tab pickers (Split View's Choose a Tab), kept to the space.
+  // Whether Chrome's tab pickers (Split View's Choose a Tab) list `tab`: in a
+  // window with a sidebar, only the shown space's tabs, not its pinned tiles
+  // or the hidden blank tab.
   static bool ListsTab(tabs::TabInterface* tab);
   static bool OpenInProfile(Profile* profile, const GURL& url);
   static bool OwnsWindow(const base::FilePath& path);

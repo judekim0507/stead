@@ -1178,6 +1178,34 @@ void NameUnnamedProfile() {
   }
 }
 
+// A new split's pane, still on Chrome's tab picker, or on the new tab page
+// it shows instead in a private window or when it loads before its split.
+bool IsSplitPicker(const tabs::TabInterface* tab) {
+  if (!tab || !tab->IsSplit() || !tab->GetContents()) {
+    return false;
+  }
+  const GURL& url = tab->GetContents()->GetVisibleURL();
+  return url.spec() == chrome::kChromeUISplitViewNewTabPageURL ||
+         (url.SchemeIs("chrome") &&
+          (url.host() == "newtab" || url.host() == "new-tab-page"));
+}
+
+// The tab open at `url` that a new split's pane can take: one of `shown`, the
+// space's, not a pinned tile or in a split already; kNoTab for none.
+int SplitCandidate(TabStripModel* model,
+                   const std::vector<int>& shown,
+                   const GURL& url) {
+  for (const int i : shown) {
+    tabs::TabInterface* const tab = model->GetTabAtIndex(i);
+    content::WebContents* const page = tab ? tab->GetContents() : nullptr;
+    if (page && !tab->IsSplit() && !tab->IsPinned() &&
+        (page->GetLastCommittedURL() == url || page->GetVisibleURL() == url)) {
+      return i;
+    }
+  }
+  return TabStripModel::kNoTab;
+}
+
 // Chrome's new tab page, not yet navigated away from.
 bool IsFreshNewTabPage(content::WebContents* contents) {
   if (!contents || IsEmptyTab(contents) ||
@@ -1737,6 +1765,33 @@ void SteadSidebarHost::OpenCommandBar(bool new_tab, const std::u16string& text) 
                   contents && !new_tab ? contents->GetTitle() : std::u16string(),
                   field);
   ScheduleSync();
+  // A new split's pane: the space's other tabs, the last used first, to put
+  // beside the page, until something is typed for an address.
+  TabStripModel* const model = browser_->GetTabStripModel();
+  if (!new_tab && omnibox_->editing() && IsSplitPicker(model->GetActiveTab())) {
+    std::vector<std::pair<base::TimeTicks, SteadOmnibox::TabRow>> found;
+    for (const int i : ShownTabs()) {
+      tabs::TabInterface* const tab = model->GetTabAtIndex(i);
+      content::WebContents* const page = tab ? tab->GetContents() : nullptr;
+      // Not a pinned tile, which every space shows, or one in a split already.
+      if (!page || tab->IsSplit() || tab->IsPinned()) {
+        continue;
+      }
+      SteadOmnibox::TabRow row;
+      row.id = TabId(tab);
+      row.title = page->GetTitle();
+      row.url = page->GetVisibleURL();
+      found.emplace_back(page->GetLastActiveTimeTicks(), std::move(row));
+    }
+    std::ranges::stable_sort(found, std::ranges::greater(),
+                             [](const auto& entry) { return entry.first; });
+    std::vector<SteadOmnibox::TabRow> rows;
+    rows.reserve(found.size());
+    for (auto& entry : found) {
+      rows.push_back(std::move(entry.second));
+    }
+    omnibox_->BeginTabs(std::move(rows), /*until_typed=*/true);
+  }
 }
 
 void SteadSidebarHost::ShowExtensionsMenu(const std::string& rect) {
@@ -1790,6 +1845,8 @@ void SteadSidebarHost::OnOmniboxChanged() {
     const TemplateURL* site = omnibox_->Site();
     [container setPlaceholder:site ? base::SysUTF16ToNSString(
                                          u"Search " + site->short_name())
+                              : omnibox_->tabs_until_typed()
+                                  ? @"Choose a Tab or Enter URL"
                               : omnibox_->searching_tabs()
                                   ? @"Search Tabs"
                                   : @"Search or enter URL"];
@@ -1816,6 +1873,14 @@ bool SteadSidebarHost::OpenSuggestion(int index) {
     TabStripModel* const model = browser_->GetTabStripModel();
     const int found = ResolveTab(id, /*allow_active=*/true);
     if (found == TabStripModel::kNoTab) {
+      return true;
+    }
+    // Into a new split's pane, beside the page there.
+    if (tabs::TabInterface* const active = model->GetActiveTab();
+        IsSplitPicker(active)) {
+      model->UpdateTabInSplit(active->GetHandle(),
+                              model->GetTabAtIndex(found)->GetHandle(),
+                              TabStripModel::SplitUpdateType::kReplace);
       return true;
     }
     // In another space, the sidebar turns to it.
@@ -1854,6 +1919,17 @@ bool SteadSidebarHost::Open(const GURL& url,
 
   TabStripModel* const model = browser_->GetTabStripModel();
   if (switch_to_tab) {
+    // Into a new split's pane, beside the page there.
+    if (tabs::TabInterface* const active = model->GetActiveTab();
+        IsSplitPicker(active)) {
+      const int into = SplitCandidate(model, ShownTabs(), url);
+      if (into != TabStripModel::kNoTab) {
+        model->UpdateTabInSplit(active->GetHandle(),
+                                model->GetTabAtIndex(into)->GetHandle(),
+                                TabStripModel::SplitUpdateType::kReplace);
+        return true;
+      }
+    }
     for (int i = 0; i < model->count(); ++i) {
       content::WebContents* const contents = model->GetWebContentsAt(i);
       if (contents && contents->GetBrowserContext() == CurrentProfile() &&
@@ -2096,7 +2172,10 @@ void SteadSidebarHost::OnTabStripModelChanged(
     [objc_->container endEditing];
     // Chromium may set the initial responder during insertion, before this
     // observer runs. Focus the new tab once its own focus transfer is done.
-    if (change.type() == TabStripModelChange::kInserted && selection.new_tab) {
+    // A new split's empty pane, turned back to, opens the bar again.
+    if ((change.type() == TabStripModelChange::kInserted ||
+         IsSplitPicker(selection.new_tab)) &&
+        selection.new_tab) {
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(
                          [](base::WeakPtr<SteadSidebarHost> host, uint64_t id) {
@@ -2730,6 +2809,12 @@ void SteadSidebarHost::ReplaceNewTabPage(content::WebContents* contents,
             if (!host || !page || !IsFreshNewTabPage(page.get())) {
               return;
             }
+            // Not a split's pane: the bar lists tabs to put there.
+            if (const tabs::TabInterface* const tab =
+                    tabs::TabInterface::MaybeGetFromContents(page.get());
+                tab && tab->IsSplit()) {
+              return;
+            }
             TabStripModel* const model = host->browser_->GetTabStripModel();
             if (!model || model->closing_all() ||
                 host->browser_->IsDeleteScheduled()) {
@@ -2776,6 +2861,10 @@ bool SteadSidebarHost::ListsTab(tabs::TabInterface* tab) {
   SteadSidebarHost* const host = browser ? For(browser) : nullptr;
   if (!host) {
     return true;
+  }
+  // Not a pinned tile either: in a split, it would leave every space but one.
+  if (tab->IsPinned()) {
+    return false;
   }
   const int index = browser->GetTabStripModel()->GetIndexOfTab(tab);
   const std::vector<int> shown = host->ShownTabs();
@@ -3186,7 +3275,8 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
           row.detail = base::UTF16ToUTF8(tab->space) +
                        (row.detail.empty() ? "" : " · " + row.detail);
         }
-        row.hint = "Switch to Tab";
+        row.hint = omnibox_->tabs_until_typed() ? "Open in Split"
+                                                 : "Switch to Tab";
         // Its favicon is already the shell's, by the tab's id.
         row.icon = objc_->icons.contains(tab->id) ? tab->id : 0;
         snapshot.suggestions.push_back(std::move(row));
@@ -3226,7 +3316,13 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
           row.title = base::UTF16ToUTF8(match.description);
           row.detail = tidy(match.contents);
         }
-        row.hint = open_tab ? "Switch to Tab" : "Open";
+        row.hint = !open_tab ? "Open"
+                   : IsSplitPicker(browser_->GetTabStripModel()->GetActiveTab()) &&
+                           SplitCandidate(browser_->GetTabStripModel(),
+                                          ShownTabs(), match.destination_url) !=
+                               TabStripModel::kNoTab
+                       ? "Open in Split"
+                       : "Switch to Tab";
         row.icon = SuggestionIcon(match.destination_url);
       }
       snapshot.suggestions.push_back(std::move(row));

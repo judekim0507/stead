@@ -72,6 +72,7 @@ void SteadOmnibox::Begin(const GURL& page_url,
                          const std::u16string& text) {
   editing_ = true;
   searching_tabs_ = false;
+  idle_tabs_.reset();
   tabs_.clear();
   shown_tabs_.clear();
   page_url_ = page_url;
@@ -88,6 +89,21 @@ void SteadOmnibox::Update(const std::u16string& text, bool deleting) {
     return;
   }
   typed_ = text;
+  if (idle_tabs_) {
+    // The tabs while the field is empty; an address once anything is typed.
+    if (text.empty()) {
+      if (!searching_tabs_) {
+        controller_->Stop(AutocompleteStopReason::kInteraction);
+        searching_tabs_ = true;
+        tabs_ = *idle_tabs_;
+        settings_.clear();
+      }
+    } else if (searching_tabs_) {
+      searching_tabs_ = false;
+      tabs_.clear();
+      shown_tabs_.clear();
+    }
+  }
   if (searching_tabs_) {
     FilterTabs();
     return;
@@ -95,10 +111,15 @@ void SteadOmnibox::Update(const std::u16string& text, bool deleting) {
   Start(/*focus=*/false, deleting);
 }
 
-void SteadOmnibox::BeginTabs(std::vector<TabRow> tabs) {
+void SteadOmnibox::BeginTabs(std::vector<TabRow> tabs, bool until_typed) {
   controller_->Stop(AutocompleteStopReason::kInteraction);
   editing_ = true;
   searching_tabs_ = true;
+  if (until_typed) {
+    idle_tabs_ = tabs;
+  } else {
+    idle_tabs_.reset();
+  }
   tabs_ = std::move(tabs);
   page_url_ = GURL();
   page_title_.clear();

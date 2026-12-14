@@ -54,9 +54,13 @@ class SteadOmnibox : public AutocompleteController::Observer {
     std::u16string space;
   };
   // Search Tabs: the rows are `tabs`, in order, kept to those whose title or
-  // address holds every word typed. Ends with the next Begin().
-  void BeginTabs(std::vector<TabRow> tabs);
+  // address holds every word typed. Ends with the next Begin(). With
+  // `until_typed`, the tabs show only while the field is empty, and anything
+  // typed is an address, as after Begin().
+  void BeginTabs(std::vector<TabRow> tabs, bool until_typed = false);
   bool searching_tabs() const { return searching_tabs_; }
+  // Whether the tabs listed give way to an address once something is typed.
+  bool tabs_until_typed() const { return idle_tabs_.has_value(); }
   // The tab at row `index`, while searching tabs.
   const TabRow* TabAt(int index) const;
 
@@ -144,6 +148,8 @@ class SteadOmnibox : public AutocompleteController::Observer {
   std::vector<SteadSettingsMatch> settings_;
   bool searching_tabs_ = false;
   std::vector<TabRow> tabs_;
+  // The tabs listed while the field is empty, for BeginTabs(until_typed).
+  std::optional<std::vector<TabRow>> idle_tabs_;
   // Indices into `tabs_` of the rows shown.
   std::vector<size_t> shown_tabs_;
 };
