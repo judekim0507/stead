@@ -359,7 +359,17 @@ impl Site {
         let mut glyph = None;
         let host = match url::Url::parse(&tab.url) {
             Ok(url) => {
-                if !url.username().is_empty() || url.password().is_some() || title == tab.url {
+                // A page not loaded yet is titled with its address, as
+                // Chromium formats it: the host reads better.
+                let bare = |text: &str| {
+                    let text = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://")).unwrap_or(text);
+                    text.trim_end_matches('/').to_owned()
+                };
+                if !url.username().is_empty()
+                    || url.password().is_some()
+                    || title == tab.url
+                    || bare(&title) == bare(&tab.url)
+                {
                     title.clear();
                 }
                 match (url.scheme(), url.host_str()) {
@@ -4861,6 +4871,18 @@ mod live_tests {
         let mut new_tab = tab(2);
         new_tab.url = "chrome://newtab/".into();
         assert!(Site::live(new_tab).host.is_empty());
+    }
+
+    #[test]
+    fn a_page_titled_with_its_address_reads_as_its_host() {
+        let mut input = tab(1);
+        input.url = "http://localhost:18766/perm.html".into();
+        input.title = "localhost:18766/perm.html".into();
+        assert_eq!(Site::live(input).title.as_ref(), "localhost:18766");
+        let mut titled = tab(2);
+        titled.url = "https://example.com/".into();
+        titled.title = "Example Domain".into();
+        assert_eq!(Site::live(titled).title.as_ref(), "Example Domain");
     }
 
     #[test]
