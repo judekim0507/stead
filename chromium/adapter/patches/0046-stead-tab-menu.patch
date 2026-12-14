@@ -1,0 +1,55 @@
+--- a/chrome/browser/ui/cocoa/main_menu_builder.mm
++++ b/chrome/browser/ui/cocoa/main_menu_builder.mm
+@@ -519,12 +519,13 @@
+       Item(IDS_TAB_MENU_MAC)
+           .tag(IDC_TAB_MENU)
+           .submenu({
++              // Stead: tabs are listed down the sidebar, so "Below".
+               Item(is_rtl ? IDS_TAB_CXMENU_NEWTABTOLEFT
+                           : IDS_TAB_CXMENU_NEWTABTORIGHT)
+-                  .command_id(IDC_NEW_TAB_TO_RIGHT),
+-              Item(IDS_TAB_CXMENU_NEWTABBELOW)
+                   .command_id(IDC_NEW_TAB_TO_RIGHT)
+                   .set_hidden(true),
++              Item(IDS_TAB_CXMENU_NEWTABBELOW)
++                  .command_id(IDC_NEW_TAB_TO_RIGHT),
+               Item(IDS_NEXT_TAB_MAC)
+                   .command_id(IDC_CYCLE_TO_NEXT_TAB),
+               Item(IDS_PREV_TAB_MAC)
+@@ -547,20 +548,15 @@
+                   .command_id(IDC_PIN_TARGET_TAB)
+                   .is_alternate()
+                   .key_equivalent(@"", NSEventModifierFlagOption),
+-              Item(IDS_GROUP_TAB_MAC)
+-                  .command_id(IDC_WINDOW_GROUP_TAB),
+-              Item(IDS_GROUP_TARGET_TAB_MAC)
+-                  .command_id(IDC_GROUP_TARGET_TAB)
+-                  .is_alternate()
+-                  .key_equivalent(@"", NSEventModifierFlagOption),
++              // Stead: no Group Tab; the sidebar doesn't show groups.
+               Item(IDS_TAB_CXMENU_CLOSEOTHERTABS)
+                   .command_id(IDC_WINDOW_CLOSE_OTHER_TABS),
+               Item(is_rtl ? IDS_TAB_CXMENU_CLOSETABSTOLEFT
+                           : IDS_TAB_CXMENU_CLOSETABSTORIGHT)
+-                  .command_id(IDC_WINDOW_CLOSE_TABS_TO_RIGHT),
+-              Item(IDS_TAB_CXMENU_CLOSETABSBELOW)
+                   .command_id(IDC_WINDOW_CLOSE_TABS_TO_RIGHT)
+                   .set_hidden(true),
++              Item(IDS_TAB_CXMENU_CLOSETABSBELOW)
++                  .command_id(IDC_WINDOW_CLOSE_TABS_TO_RIGHT),
+               Item(IDS_MOVE_TAB_TO_NEW_WINDOW)
+                   .command_id(IDC_MOVE_TAB_TO_NEW_WINDOW),
+               Item(IDS_TAB_CXMENU_ADD_TAB_TO_NEW_SPLIT)
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -1179,7 +1179,9 @@
+     return;
+   }
+ 
+-  bool enabled = stateController->ShouldDisplayVerticalTabs();
++  // Stead: the sidebar lists tabs down the window whatever this says.
++  bool enabled = true;
++  (void)stateController;
+ 
+   auto updateMenuState = ^(NSInteger tag, bool enableVerticalTabs) {
+     NSMutableArray<NSMenuItem*>* matchingItems = [NSMutableArray array];

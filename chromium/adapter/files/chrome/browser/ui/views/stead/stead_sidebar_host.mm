@@ -2058,7 +2058,10 @@ void SteadSidebarHost::OnTabStripModelChanged(
         PlaceInSpace(inserted.contents);
       }
       if (IsFreshNewTabPage(inserted.contents)) {
-        ReplaceNewTabPage(inserted.contents);
+        ReplaceNewTabPage(inserted.contents,
+                          selection.old_tab
+                              ? selection.old_tab->GetContents()
+                              : nullptr);
       }
     }
   } else if (change.type() == TabStripModelChange::kReplaced) {
@@ -2712,13 +2715,15 @@ void SteadSidebarHost::EnsureEmptyTab(bool show) {
   AddPage(profile, GURL(url::kAboutBlankURL), show, /*blank=*/true);
 }
 
-void SteadSidebarHost::ReplaceNewTabPage(content::WebContents* contents) {
+void SteadSidebarHost::ReplaceNewTabPage(content::WebContents* contents,
+                                         content::WebContents* shown_before) {
   // Not while the tab strip is still telling its observers about the tab.
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(
           [](base::WeakPtr<SteadSidebarHost> host,
-             base::WeakPtr<content::WebContents> page) {
+             base::WeakPtr<content::WebContents> page,
+             base::WeakPtr<content::WebContents> before) {
             if (!host || !page || !IsFreshNewTabPage(page.get())) {
               return;
             }
@@ -2732,7 +2737,21 @@ void SteadSidebarHost::ReplaceNewTabPage(content::WebContents* contents) {
               return;
             }
             const bool shown = model->active_index() == index;
-            host->EnsureEmptyTab(shown);
+            // From the menu bar (File › New Tab, Tab › New Tab Below), the
+            // bar floats over the page that was showing, as Command-T's
+            // does; on the blank page, the space's tabs would take its
+            // place and the bar with it.
+            const int back = before ? model->GetIndexOfWebContents(before.get())
+                                    : TabStripModel::kNoTab;
+            if (shown && back != TabStripModel::kNoTab &&
+                !IsEmptyTab(before.get()) &&
+                before->GetBrowserContext() == host->CurrentProfile() &&
+                (model->IsTabPinned(back) ||
+                 SpaceOf(before.get()) == host->space_)) {
+              model->ActivateTabAt(back);
+            } else {
+              host->EnsureEmptyTab(shown);
+            }
             index = model->GetIndexOfWebContents(page.get());
             if (index != TabStripModel::kNoTab && model->count() > 1) {
               model->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
@@ -2742,7 +2761,9 @@ void SteadSidebarHost::ReplaceNewTabPage(content::WebContents* contents) {
             }
             host->ScheduleSync();
           },
-          weak_factory_.GetWeakPtr(), contents->GetWeakPtr()));
+          weak_factory_.GetWeakPtr(), contents->GetWeakPtr(),
+          shown_before ? shown_before->GetWeakPtr()
+                       : base::WeakPtr<content::WebContents>()));
 }
 
 std::vector<int> SteadSidebarHost::ShownTabs() const {

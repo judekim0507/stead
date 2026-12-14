@@ -210,7 +210,9 @@ class SteadSidebarHost : public TabStripModelObserver,
   void EnsureEmptyTab(bool show);
   // A new tab is the command bar over the empty page: Chrome's new tab page,
   // however it was opened (a new window, File > New Tab), gives way to it.
-  void ReplaceNewTabPage(content::WebContents* contents);
+  // `shown_before` is the tab shown when it opened, if any.
+  void ReplaceNewTabPage(content::WebContents* contents,
+                         content::WebContents* shown_before = nullptr);
   void ScheduleSettle();
   void Settle();
   // The index of the unpinned tab of the shown space nearest `index`, other
