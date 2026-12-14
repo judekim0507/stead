@@ -385,6 +385,10 @@ private struct PasswordRow: View {
 struct FilterField: View {
     @Binding var text: String
     let prompt: String
+    /// Takes the keyboard when its page opens, so typing on a list page
+    /// like History filters the list rather than searching settings.
+    var takesFocus = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -392,6 +396,7 @@ struct FilterField: View {
             TextField(prompt, text: $text, prompt: Text(prompt))
                 .textFieldStyle(.plain)
                 .labelsHidden()
+                .focused($focused)
             if !text.isEmpty {
                 Button {
                     text = ""
@@ -400,6 +405,11 @@ struct FilterField: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+        .onAppear {
+            guard takesFocus else { return }
+            // After the window has picked its first responder.
+            DispatchQueue.main.async { focused = true }
         }
     }
 }

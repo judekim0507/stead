@@ -48,7 +48,7 @@ struct BookmarksPage: View {
     var body: some View {
         Form {
             Section {
-                FilterField(text: $query, prompt: "Search bookmarks")
+                FilterField(text: $query, prompt: "Search bookmarks", takesFocus: true)
                 ActionRow(
                     title: "Export bookmarks",
                     detail: "Saves them as an HTML file other browsers can import.",

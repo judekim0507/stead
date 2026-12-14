@@ -36,7 +36,7 @@ struct DownloadsPage: View {
     var body: some View {
         Form {
             Section {
-                FilterField(text: $filter, prompt: "Search downloads")
+                FilterField(text: $filter, prompt: "Search downloads", takesFocus: true)
                 ToggleRow(
                     title: "Show downloads as they finish",
                     detail: "A list drops down from the top of the window with what just came in.",

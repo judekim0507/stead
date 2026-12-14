@@ -43,18 +43,6 @@ struct HistoryPage: View {
 
     var body: some View {
         List(selection: $selection) {
-            HStack(spacing: 10) {
-                FilterField(text: $query, prompt: "Search history")
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-                Button("Clear Browsing Data…") { clearing = true }
-                    .help("History, cookies, cached files and more, from a time you choose.")
-            }
-            .padding(.top, 2)
-            .padding(.bottom, 4)
-            .listRowSeparator(.hidden)
-            .selectionDisabled()
             if entries.isEmpty {
                 HStack {
                     Spacer()
@@ -107,6 +95,22 @@ struct HistoryPage: View {
         }
         .onDeleteCommand { remove(selected) }
         .onExitCommand { selection = [] }
+        // Above the list, not in it: a field in a table row draws the
+        // editor's dark ground over its own while typing.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack(spacing: 10) {
+                FilterField(text: $query, prompt: "Search history", takesFocus: true)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                Button("Clear Browsing Data…") { clearing = true }
+                    .help("History, cookies, cached files and more, from a time you choose.")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !selection.isEmpty {
                 SelectionBar(
