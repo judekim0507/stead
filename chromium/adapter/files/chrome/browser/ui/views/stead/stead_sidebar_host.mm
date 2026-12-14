@@ -1772,7 +1772,9 @@ void SteadSidebarHost::OnOmniboxChanged() {
     const TemplateURL* site = omnibox_->Site();
     [container setPlaceholder:site ? base::SysUTF16ToNSString(
                                          u"Search " + site->short_name())
-                                   : @"Search or enter URL"];
+                              : omnibox_->searching_tabs()
+                                  ? @"Search Tabs"
+                                  : @"Search or enter URL"];
   }
   ScheduleSync();
 }
@@ -1789,6 +1791,24 @@ void SteadSidebarHost::OnEditingEnded() {
 }
 
 bool SteadSidebarHost::OpenSuggestion(int index) {
+  if (const SteadOmnibox::TabRow* row =
+          omnibox_ ? omnibox_->TabAt(index) : nullptr) {
+    const uint64_t id = row->id;
+    [objc_->container endEditing];
+    TabStripModel* const model = browser_->GetTabStripModel();
+    const int found = ResolveTab(id, /*allow_active=*/true);
+    if (found == TabStripModel::kNoTab) {
+      return true;
+    }
+    // In another space, the sidebar turns to it.
+    model->ActivateTabAt(
+        found, TabStripUserGestureDetails(
+                   TabStripUserGestureDetails::GestureType::kOther));
+    if (content::WebContents* const contents = model->GetWebContentsAt(found)) {
+      contents->Focus();
+    }
+    return true;
+  }
   if (const SteadSettingsMatch* setting =
           omnibox_ ? omnibox_->SettingAt(index) : nullptr) {
     const std::string target = "open:" + setting->id;
@@ -2778,6 +2798,63 @@ bool SteadSidebarHost::SelectNumberedTab(BrowserWindowInterface* browser,
   return true;
 }
 
+// static
+bool SteadSidebarHost::SearchTabs(BrowserWindowInterface* browser) {
+  SteadSidebarHost* const host = For(browser);
+  if (!host) {
+    return false;
+  }
+  host->OpenTabSearch();
+  return true;
+}
+
+void SteadSidebarHost::OpenTabSearch() {
+  if (!objc_ || !objc_->container) {
+    return;
+  }
+  TabStripModel* const model = browser_->GetTabStripModel();
+  content::WebContents* const current = model->GetActiveWebContents();
+  const std::vector<SpaceInfo> spaces = AllSpaces();
+  std::vector<std::pair<base::TimeTicks, SteadOmnibox::TabRow>> found;
+  for (int i = 0; i < model->count(); ++i) {
+    tabs::TabInterface* const tab = model->GetTabAtIndex(i);
+    content::WebContents* const contents = tab ? tab->GetContents() : nullptr;
+    // Not the tab shown, the blank one, or another data's pinned tiles,
+    // which no space here shows.
+    if (!contents || contents == current || IsEmptyTab(contents) ||
+        (model->IsTabPinned(i) &&
+         contents->GetBrowserContext() != CurrentProfile())) {
+      continue;
+    }
+    SteadOmnibox::TabRow row;
+    row.id = TabId(tab);
+    row.title = contents->GetTitle();
+    row.url = contents->GetVisibleURL();
+    if (!model->IsTabPinned(i) && SpaceOf(contents) != space_) {
+      const auto space =
+          std::ranges::find(spaces, SpaceOf(contents), &SpaceInfo::id);
+      if (space != spaces.end()) {
+        row.space = base::UTF8ToUTF16(space->name);
+      }
+    }
+    found.emplace_back(contents->GetLastActiveTimeTicks(), std::move(row));
+  }
+  std::ranges::stable_sort(found, std::ranges::greater(),
+                           [](const auto& entry) { return entry.first; });
+  std::vector<SteadOmnibox::TabRow> rows;
+  rows.reserve(found.size());
+  for (auto& entry : found) {
+    rows.push_back(std::move(entry.second));
+  }
+  // The bar as for an address, empty, with the tabs for suggestions.
+  OpenCommandBar(/*new_tab=*/false, std::u16string());
+  if (!omnibox_ || !omnibox_->editing()) {
+    return;
+  }
+  [objc_->container setFieldText:@"" completion:0];
+  omnibox_->BeginTabs(std::move(rows));
+}
+
 int SteadSidebarHost::NearestInSpace(int index, int skip) const {
   TabStripModel* const model = browser_->GetTabStripModel();
   if (!model) {
@@ -3018,6 +3095,23 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
                          : omnibox_->RowCount();
     for (int i = 0; i < rows; ++i) {
       SuggestionSnapshot row;
+      if (const SteadOmnibox::TabRow* tab = omnibox_->TabAt(i)) {
+        row.kind = "tab";
+        const std::string address =
+            tidy(base::UTF8ToUTF16(tab->url.possibly_invalid_spec()));
+        row.title = tab->title.empty() ? address
+                                       : base::UTF16ToUTF8(tab->title);
+        row.detail = tab->title.empty() ? std::string() : address;
+        if (!tab->space.empty()) {
+          row.detail = base::UTF16ToUTF8(tab->space) +
+                       (row.detail.empty() ? "" : " · " + row.detail);
+        }
+        row.hint = "Switch to Tab";
+        // Its favicon is already the shell's, by the tab's id.
+        row.icon = objc_->icons.contains(tab->id) ? tab->id : 0;
+        snapshot.suggestions.push_back(std::move(row));
+        continue;
+      }
       if (const SteadSettingsMatch* setting = omnibox_->SettingAt(i)) {
         row.kind = "setting";
         row.title = base::UTF16ToUTF8(setting->title);

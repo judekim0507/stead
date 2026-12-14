@@ -8,9 +8,12 @@
 
 #include <stddef.h>
 
+#include <stdint.h>
+
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
@@ -42,6 +45,21 @@ class SteadOmnibox : public AutocompleteController::Observer {
   void Begin(const GURL& page_url,
              const std::u16string& page_title,
              const std::u16string& text);
+  // An open tab, for Search Tabs.
+  struct TabRow {
+    uint64_t id = 0;
+    std::u16string title;
+    GURL url;
+    // The space it is in, when that isn't the one shown; else empty.
+    std::u16string space;
+  };
+  // Search Tabs: the rows are `tabs`, in order, kept to those whose title or
+  // address holds every word typed. Ends with the next Begin().
+  void BeginTabs(std::vector<TabRow> tabs);
+  bool searching_tabs() const { return searching_tabs_; }
+  // The tab at row `index`, while searching tabs.
+  const TabRow* TabAt(int index) const;
+
   // The person typed: `text` is the whole field. Deleting asks for no inline
   // completion, as in Chrome.
   void Update(const std::u16string& text, bool deleting);
@@ -104,6 +122,8 @@ class SteadOmnibox : public AutocompleteController::Observer {
 
  private:
   void Start(bool focus, bool prevent_inline);
+  // Search Tabs: keeps the tabs that match what is typed.
+  void FilterTabs();
   // How many of the autocomplete results are shown.
   int MatchCount() const;
   TemplateURLService* service() const;
@@ -122,6 +142,10 @@ class SteadOmnibox : public AutocompleteController::Observer {
   std::u16string keyword_;
   GURL site_page_;
   std::vector<SteadSettingsMatch> settings_;
+  bool searching_tabs_ = false;
+  std::vector<TabRow> tabs_;
+  // Indices into `tabs_` of the rows shown.
+  std::vector<size_t> shown_tabs_;
 };
 
 }  // namespace stead

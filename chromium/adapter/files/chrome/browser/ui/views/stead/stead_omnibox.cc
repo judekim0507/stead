@@ -10,6 +10,8 @@
 
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
+#include "base/i18n/case_conversion.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/profiles/profile.h"
@@ -69,6 +71,9 @@ void SteadOmnibox::Begin(const GURL& page_url,
                          const std::u16string& page_title,
                          const std::u16string& text) {
   editing_ = true;
+  searching_tabs_ = false;
+  tabs_.clear();
+  shown_tabs_.clear();
   page_url_ = page_url;
   page_title_ = page_title;
   typed_ = text;
@@ -83,7 +88,55 @@ void SteadOmnibox::Update(const std::u16string& text, bool deleting) {
     return;
   }
   typed_ = text;
+  if (searching_tabs_) {
+    FilterTabs();
+    return;
+  }
   Start(/*focus=*/false, deleting);
+}
+
+void SteadOmnibox::BeginTabs(std::vector<TabRow> tabs) {
+  controller_->Stop(AutocompleteStopReason::kInteraction);
+  editing_ = true;
+  searching_tabs_ = true;
+  tabs_ = std::move(tabs);
+  page_url_ = GURL();
+  page_title_.clear();
+  typed_.clear();
+  keyword_.clear();
+  site_page_ = GURL();
+  settings_.clear();
+  FilterTabs();
+}
+
+void SteadOmnibox::FilterTabs() {
+  const std::vector<std::u16string> words =
+      base::SplitString(base::i18n::ToLower(typed_), u" \t",
+                        base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  shown_tabs_.clear();
+  for (size_t i = 0; i < tabs_.size() && shown_tabs_.size() < kMaxRows; ++i) {
+    const TabRow& tab = tabs_[i];
+    const std::u16string text = base::i18n::ToLower(
+        tab.title + u" " + SteadDisplayURL(base::UTF8ToUTF16(tab.url.spec())) +
+        u" " + tab.space);
+    if (std::ranges::all_of(words, [&](const std::u16string& word) {
+          return text.find(word) != std::u16string::npos;
+        })) {
+      shown_tabs_.push_back(i);
+    }
+  }
+  // Enter switches to the first: on opening, the tab used last.
+  selected_ = shown_tabs_.empty() ? -1 : 0;
+  pointed_ = false;
+  changed_.Run();
+}
+
+const SteadOmnibox::TabRow* SteadOmnibox::TabAt(int index) const {
+  if (!searching_tabs_ || index < 0 ||
+      static_cast<size_t>(index) >= shown_tabs_.size()) {
+    return nullptr;
+  }
+  return &tabs_[shown_tabs_[static_cast<size_t>(index)]];
 }
 
 void SteadOmnibox::End() {
@@ -136,7 +189,7 @@ void SteadOmnibox::Start(bool focus, bool prevent_inline) {
 
 void SteadOmnibox::OnResultChanged(AutocompleteController* controller,
                                    bool default_match_changed) {
-  if (!editing_) {
+  if (!editing_ || searching_tabs_) {
     return;
   }
   const int rows = RowCount();
@@ -172,7 +225,7 @@ bool SteadOmnibox::Move(int delta) {
 }
 
 void SteadOmnibox::Point(int index) {
-  if (!editing_ || (!MatchAt(index) && !SettingAt(index)) ||
+  if (!editing_ || (!MatchAt(index) && !SettingAt(index) && !TabAt(index)) ||
       (index == selected_ && pointed_)) {
     return;
   }
@@ -186,7 +239,7 @@ TemplateURLService* SteadOmnibox::service() const {
 }
 
 const AutocompleteMatch* SteadOmnibox::TabOffer() const {
-  if (!editing_ || !keyword_.empty() || !service()) {
+  if (!editing_ || searching_tabs_ || !keyword_.empty() || !service()) {
     return nullptr;
   }
   const AutocompleteMatch* selected = MatchAt(std::max(selected_, 0));
@@ -310,6 +363,9 @@ int SteadOmnibox::MatchCount() const {
 }
 
 int SteadOmnibox::RowCount() const {
+  if (searching_tabs_) {
+    return static_cast<int>(shown_tabs_.size());
+  }
   return MatchCount() + static_cast<int>(settings_.size());
 }
 
@@ -318,7 +374,7 @@ int SteadOmnibox::RowCount() const {
 const AutocompleteMatch* SteadOmnibox::MatchAt(int index) const {
   const int matches = MatchCount();
   const int settings = static_cast<int>(settings_.size());
-  if (index < 0 || !matches) {
+  if (index < 0 || !matches || searching_tabs_) {
     return nullptr;
   }
   int match = -1;
@@ -340,6 +396,9 @@ const AutocompleteMatch* SteadOmnibox::MatchAt(int index) const {
 
 const SteadSettingsMatch* SteadOmnibox::SettingAt(int index) const {
   const int settings = static_cast<int>(settings_.size());
+  if (searching_tabs_) {
+    return nullptr;
+  }
   // With no suggestions yet, the settings are the rows.
   const int first = MatchCount() ? 1 : 0;
   const int at = index - first;

@@ -141,6 +141,10 @@ class SteadSidebarHost : public TabStripModelObserver,
   // when the window has no sidebar, for Chromium's own handling.
   static bool SelectAdjacentTab(BrowserWindowInterface* browser, int delta);
   static bool SelectNumberedTab(BrowserWindowInterface* browser, int number);
+  // Search Tabs (Command-Shift-A): the command bar lists the window's open
+  // tabs, every space's, the last used first, for typing to find one. False
+  // when the window has no sidebar, for Chrome's tab search.
+  static bool SearchTabs(BrowserWindowInterface* browser);
   static bool OpenInProfile(Profile* profile, const GURL& url);
   static bool OwnsWindow(const base::FilePath& path);
   static bool LeaveProfile(const base::FilePath& path);
@@ -212,6 +216,7 @@ class SteadSidebarHost : public TabStripModelObserver,
   // Strip indices of the tabs the sidebar shows, in its order.
   std::vector<int> ShownTabs() const;
   static SteadSidebarHost* For(const BrowserWindowInterface* browser);
+  void OpenTabSearch();
 
   // Spaces, from the shell's + and a dot's right click, at `x, y` in the
   // shell's points: a popover naming a new space, with its color and whether

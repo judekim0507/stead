@@ -83,6 +83,7 @@ source_set("stead") {
   ]
   deps = [
     ":verify",
+    "//base:i18n",
     "//chrome/browser/autocomplete",
     "//chrome/browser/custom_handlers",
     "//chrome/browser/extensions",
