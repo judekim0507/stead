@@ -15,8 +15,9 @@ strips of rising radius, which show steps and seams. This adds:
 - `BlurUniforms::{mask_from, mask_to}` in place of two padding words, and `blur_mask`
   in the composite shader (`gpui_render/src/shaders/filters.rs`): the composite's
   coverage is multiplied by a smoothstep between the two rows. Equal rows mean no mask.
-- `BlurUniforms::composite(.., mask)` (`gpui_render/src/blur.rs`); the Metal renderer
-  passes the backdrop filter's mask; the WGPU and DirectX renderers pass none.
+- `BlurUniforms::composite(.., mask)` and `FilterCompositeParameters::mask`
+  (`gpui_render/src/blur.rs`); the Metal, WGPU and DirectX renderers pass the backdrop
+  filter's mask, and none for content filters.
 
 Stacking a few masked blurs with growing radii gives a smooth variable-radius blur.
 

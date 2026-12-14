@@ -623,6 +623,7 @@ impl DirectXRenderer {
                                 filter.max_blur_radius(),
                                 filter.opacity,
                                 true,
+                                filter.vertical_mask(),
                             )?;
                         }
                         Ok::<(), anyhow::Error>(())
@@ -671,6 +672,7 @@ impl DirectXRenderer {
                         boundary.max_blur_radius(),
                         boundary.opacity,
                         false,
+                        None,
                     );
                     self.active_render_target = parent_rtv.clone();
                     unsafe {
@@ -1245,6 +1247,8 @@ impl DirectXRenderer {
         opacity: f32,
         // Backdrop clips to the rounded rect; content (`filter`) bleeds past its bounds.
         clip_rounded: bool,
+        // A masked blur's ramp in framebuffer rows (blue patch).
+        mask: Option<[f32; 2]>,
     ) -> Result<()> {
         if clip_rounded && blur_radius <= 0.0 {
             return Ok(());
@@ -1333,7 +1337,7 @@ impl DirectXRenderer {
             clip,
             source_size,
             full_size,
-            None,
+            mask,
         );
         let (composite_vertex, composite_fragment) = if composite_uniforms.corner_smoothing > 0.0 {
             (
@@ -1403,6 +1407,7 @@ impl DirectXRenderer {
                 0.0,
                 1.0,
                 false,
+                None,
             )?;
         }
 

@@ -162,7 +162,7 @@ impl WgpuRenderer {
             parameters.clip,
             source_size,
             [self.target.width() as f32, self.target.height() as f32],
-            None,
+            parameters.mask,
         );
         let resources = self.resources();
         let pipeline = if uniforms.corner_smoothing > 0.0 {
@@ -219,6 +219,7 @@ impl WgpuRenderer {
                     blur_radius: 0.0,
                     opacity: 1.0,
                     clip: FilterCompositeClip::ContentShape,
+                    mask: None,
                 },
                 full_size,
             );

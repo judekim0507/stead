@@ -2969,11 +2969,23 @@ impl Render for Browser {
                         ),
                 )
             })
+            // Where the platform draws no traffic lights, GPUI does, in
+            // the sidebar's top row and travelling with it.
+            .when(!glass::NATIVE_FRAME && !hosted && crate::frame::drawn(window), |root| {
+                let lights = traffic_lights();
+                root.child(crate::frame::lights(
+                    point(lights.x + px(sidebar_x), lights.y),
+                    window,
+                ))
+            })
             // Above everything: the lifted item, free of the sidebar's clip.
             .children(self.split_target(window))
             .children(floating)
             // ...and the address field's suggestions, over the page.
             .children(panel)
+            .when(!glass::NATIVE_FRAME && !hosted, |root| {
+                root.children(crate::frame::resize_edges(window))
+            })
     }
 }
 
@@ -3110,7 +3122,7 @@ impl Browser {
             .when(!hosted, |toolbar| {
                 toolbar.on_mouse_down(MouseButton::Left, |event, window, _| {
                     if event.click_count == 2 {
-                        window.titlebar_double_click();
+                        crate::frame::double_click(window);
                     } else {
                         window.start_window_move();
                     }
