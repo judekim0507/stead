@@ -1478,7 +1478,11 @@ impl MacWindow {
                 observe_host(native_view, native_window);
                 attach_view(content_view, native_view);
                 if window.view_hosted() {
-                    add_mouse_tracking(native_view, NSTrackingActiveInKeyWindow);
+                    // Always, as a browser's tab strip tracks the pointer in
+                    // a window behind: with key-window tracking, a row the
+                    // pointer was on as the window lost focus stayed lit
+                    // after the pointer left.
+                    add_mouse_tracking(native_view, NSTrackingActiveAlways);
                     update_window_scale_factor(&window.0);
                 }
                 window.0.lock().move_traffic_light();
