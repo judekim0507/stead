@@ -1,0 +1,19 @@
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -2163,9 +2163,13 @@
+ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
+   NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
+ 
+-  BOOL profilesAdded = [_profileMenuController insertItemsIntoMenu:dockMenu
+-                                                          atOffset:0
+-                                                          fromDock:YES];
++  // Stead: the spaces, where Chrome listed profiles.
++  BOOL profilesAdded =
++      stead::IsSteadShellRequested()
++          ? stead::AddSpacesToDockMenu(dockMenu)
++          : [_profileMenuController insertItemsIntoMenu:dockMenu
++                                               atOffset:0
++                                               fromDock:YES];
+   if (profilesAdded) {
+     [dockMenu addItem:[NSMenuItem separatorItem]];
+   }

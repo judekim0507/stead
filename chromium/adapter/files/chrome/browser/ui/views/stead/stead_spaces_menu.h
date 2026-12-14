@@ -7,6 +7,7 @@
 #define CHROME_BROWSER_UI_VIEWS_STEAD_STEAD_SPACES_MENU_H_
 
 #ifdef __OBJC__
+@class NSMenu;
 @class NSMenuItem;
 
 namespace stead {
@@ -16,6 +17,10 @@ namespace stead {
 // Control-1 to 9 (the sidebar takes those keys first) and a check by the one
 // the front window shows; then New Space… and Edit Spaces….
 void MakeSpacesMenu(NSMenuItem* item);
+
+// Adds the spaces to the Dock icon's menu, each turning the front window to
+// it; returns whether there were any (none without a window).
+bool AddSpacesToDockMenu(NSMenu* menu);
 
 }  // namespace stead
 #endif  // __OBJC__

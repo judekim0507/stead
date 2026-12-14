@@ -83,12 +83,19 @@ NSImage* Dot(const std::string& color) {
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
-  return item.action == @selector(editSpaces:) || _window;
+  // The Dock's are made fresh, a window there to act on.
+  return item.action == @selector(editSpaces:) ||
+         item.action == @selector(turnToFromDock:) || _window;
 }
 
 - (void)turnTo:(NSMenuItem*)sender {
   stead::SteadSidebarHost::OpenSpace(
       base::SysNSStringToUTF8(sender.representedObject), /*new_tab=*/false);
+}
+
+- (void)turnToFromDock:(NSMenuItem*)sender {
+  [NSApp activateIgnoringOtherApps:YES];
+  [self turnTo:sender];
 }
 
 - (void)newSpace:(id)sender {
@@ -105,13 +112,34 @@ NSImage* Dot(const std::string& color) {
 
 namespace stead {
 
-void MakeSpacesMenu(NSMenuItem* item) {
+static SteadSpacesMenu* SpacesMenuTarget() {
   static SteadSpacesMenu* delegate = [[SteadSpacesMenu alloc] init];
+  return delegate;
+}
+
+void MakeSpacesMenu(NSMenuItem* item) {
   NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Spaces"];
-  menu.delegate = delegate;
+  menu.delegate = SpacesMenuTarget();
   item.title = @"Spaces";
   item.submenu = menu;
   item.hidden = NO;
+}
+
+bool AddSpacesToDockMenu(NSMenu* menu) {
+  std::string shown;
+  const std::vector<SpaceInfo> spaces = SteadSidebarHost::MenuSpaces(&shown);
+  for (const SpaceInfo& space : spaces) {
+    NSMenuItem* item =
+        [[NSMenuItem alloc] initWithTitle:base::SysUTF8ToNSString(space.name)
+                                   action:@selector(turnToFromDock:)
+                            keyEquivalent:@""];
+    item.target = SpacesMenuTarget();
+    item.representedObject = base::SysUTF8ToNSString(space.id);
+    item.state =
+        space.id == shown ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:item];
+  }
+  return !spaces.empty();
 }
 
 }  // namespace stead
