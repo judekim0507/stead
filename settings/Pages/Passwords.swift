@@ -399,6 +399,12 @@ struct FilterField: View {
                 .textFieldStyle(.plain)
                 .labelsHidden()
                 .focused($focused)
+                // Escape clears the filter, as in the settings search.
+                .onKeyPress(.escape) {
+                    if text.isEmpty { return .ignored }
+                    text = ""
+                    return .handled
+                }
             if !text.isEmpty {
                 Button {
                     text = ""
