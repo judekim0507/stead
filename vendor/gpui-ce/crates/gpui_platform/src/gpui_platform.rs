@@ -4,6 +4,8 @@
 pub use gpui::Platform;
 #[cfg(target_os = "macos")]
 pub use gpui_macos::MacPlatform;
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "x11"))]
+pub use gpui_linux::{HostedLoop, hosted_x11};
 
 use std::rc::Rc;
 

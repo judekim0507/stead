@@ -46,6 +46,10 @@ const FILE_PICKER_PORTAL_MISSING: &str =
     "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
 
 pub(crate) trait LinuxClient {
+    /// Whether an embedding app's loop drives this client (blue patch).
+    fn is_hosted(&self) -> bool {
+        false
+    }
     fn compositor_name(&self) -> &'static str;
     fn with_common<R>(&self, f: impl FnOnce(&mut LinuxCommon) -> R) -> R;
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout>;
@@ -258,6 +262,9 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
 
     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
         on_finish_launching();
+        if self.inner.is_hosted() {
+            return;
+        }
 
         LinuxClient::run(&self.inner);
 

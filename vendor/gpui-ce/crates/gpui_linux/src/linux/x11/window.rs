@@ -462,6 +462,7 @@ impl X11WindowState {
         parent_window: Option<X11WindowStatePtr>,
         supports_xinput_gestures: bool,
         is_bgr: bool,
+        host_parent: Option<xproto::Window>,
     ) -> anyhow::Result<Self> {
         // Native popups are not implemented on X11 yet. Rejecting lets callers fall back to
         // gpui's in-window popovers.
@@ -538,9 +539,9 @@ impl X11WindowState {
             xcb.create_window(
                 visual.depth,
                 x_window,
-                visual_set.root,
-                (bounds.origin.x.0 + 2) as i16,
-                bounds.origin.y.0 as i16,
+                host_parent.unwrap_or(visual_set.root),
+                if host_parent.is_some() { 0 } else { (bounds.origin.x.0 + 2) as i16 },
+                if host_parent.is_some() { 0 } else { bounds.origin.y.0 as i16 },
                 bounds.size.width.0 as u16,
                 bounds.size.height.0 as u16,
                 0,
@@ -565,7 +566,7 @@ impl X11WindowState {
             )?;
 
             let reply = get_reply(|| "X11 GetGeometry failed.", xcb.get_geometry(x_window))?;
-            if reply.x == 0 && reply.y == 0 {
+            if host_parent.is_none() && reply.x == 0 && reply.y == 0 {
                 bounds.origin.x.0 += 2;
                 // Work around a bug where our rendered content appears
                 // outside the window bounds when opened at the default position
@@ -938,6 +939,7 @@ impl X11Window {
         parent_window: Option<X11WindowStatePtr>,
         supports_xinput_gestures: bool,
         is_bgr: bool,
+        host_parent: Option<xproto::Window>,
     ) -> anyhow::Result<Self> {
         let ptr = X11WindowStatePtr {
             state: Rc::new(RefCell::new(X11WindowState::new(
@@ -958,6 +960,7 @@ impl X11Window {
                 parent_window,
                 supports_xinput_gestures,
                 is_bgr,
+                host_parent,
             )?)),
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             xcb: xcb.clone(),

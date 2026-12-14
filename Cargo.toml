@@ -18,6 +18,9 @@ gpui_platform = { path = "vendor/gpui-ce/crates/gpui_platform", package = "gpui_
 # GPUI's Linux backends: X11 and Wayland, picked at startup.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 gpui_platform = { path = "vendor/gpui-ce/crates/gpui_platform", package = "gpui_ce_platform", features = ["font-kit", "x11", "wayland"] }
+anyhow = "1"
+libc = "0.2"
+x11rb = "0.13.1"
 
 # Native materials (liquid glass, the window ground, the traffic lights).
 [target.'cfg(target_os = "macos")'.dependencies]
