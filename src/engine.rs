@@ -133,6 +133,9 @@ pub struct Tab {
     /// Its space's id; empty without spaces.
     #[serde(default)]
     pub space: String,
+    /// Its split view's id, shared by both its tabs; 0 outside one.
+    #[serde(default)]
+    pub split: u64,
     #[serde(skip)]
     pub favicon: Option<Arc<gpui::RenderImage>>,
 }

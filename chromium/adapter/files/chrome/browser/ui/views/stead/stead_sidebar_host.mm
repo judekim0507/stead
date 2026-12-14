@@ -53,6 +53,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/common/webui_url_constants.h"
+#include "components/split_tabs/split_tab_id.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -3178,6 +3179,10 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     entry.title = base::UTF16ToUTF8(contents->GetTitle());
     entry.url = contents->GetVisibleURL().possibly_invalid_spec();
     entry.pinned = model->IsTabPinned(index);
+    // Never 0, which is no split.
+    if (const std::optional<split_tabs::SplitTabId> split = tab->GetSplit()) {
+      entry.split = split->token().low() | 1;
+    }
     entry.loading = contents->IsLoading();
     entry.muted = contents->IsAudioMuted();
     if (const auto* audio = RecentlyAudibleHelper::FromWebContents(contents)) {

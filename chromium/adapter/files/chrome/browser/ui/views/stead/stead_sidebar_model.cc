@@ -81,6 +81,10 @@ std::string SnapshotToJson(const WindowSnapshot& snapshot) {
       out.push_back(',');
       AppendString("space", tab.space, &out);
     }
+    if (tab.split) {
+      out.push_back(',');
+      AppendU64("split", tab.split, &out);
+    }
     out.push_back('}');
   }
   out.append("],");

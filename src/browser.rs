@@ -339,7 +339,12 @@ struct Site {
     /// Playing sound now or a moment ago, and muted: a speaker shows.
     audible: bool,
     muted: bool,
+    /// Its split view's id, shared by both its tabs; 0 outside one.
+    split: u64,
     icon: Option<Favicon>,
+    /// Drawn in place of a favicon: a page of the browser's own with a
+    /// meaning of its own, as a new split's pane.
+    glyph: Option<&'static str>,
 }
 
 impl Site {
@@ -348,6 +353,7 @@ impl Site {
         // Keep credentials out of the compact label. The focused editor
         // gets the full display URL directly from Chromium.
         let mut title = tab.title;
+        let mut glyph = None;
         let host = match url::Url::parse(&tab.url) {
             Ok(url) => {
                 if !url.username().is_empty() || url.password().is_some() || title == tab.url {
@@ -359,6 +365,7 @@ impl Site {
                     ("chrome", Some("tab-search.top-chrome"))
                         if url.path() == "/split_new_tab_page.html" =>
                     {
+                        glyph = Some("split");
                         String::new()
                     }
                     ("http" | "https", Some(_)) => {
@@ -388,10 +395,12 @@ impl Site {
             title: title.into(),
             host: host.into(),
             color: 0x6b7280,
-            icon: tab.favicon.map(Favicon::Live),
+            icon: tab.favicon.filter(|_| glyph.is_none()).map(Favicon::Live),
+            glyph,
             loading: tab.loading,
             audible: tab.audible,
             muted: tab.muted,
+            split: tab.split,
         }
     }
 
@@ -406,7 +415,9 @@ impl Site {
             loading: false,
             audible: false,
             muted: false,
+            split: 0,
             icon: (!host.is_empty() && icon.exists()).then_some(Favicon::Demo(icon)),
+            glyph: None,
         }
     }
 
@@ -3572,6 +3583,7 @@ impl Browser {
             .relative()
             .h(px(height))
             .children(glass_y.map(|span| self.selection_pill(top, bottom, span)))
+            .children(self.split_backdrops(selected, dragged))
             .children(
                 self.tabs
                     .iter()
@@ -3615,6 +3627,49 @@ impl Browser {
                     .child("New Tab")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.new_tab(cx))),
             )
+    }
+
+    /// Under each split view's tabs, the pair a split shows side by side:
+    /// one faint pane joining their rows. The selected split has the glass
+    /// instead; a dragged tab leaves its pair's pane.
+    fn split_backdrops(
+        &self,
+        selected: Option<(usize, usize)>,
+        dragged: Option<Id>,
+    ) -> Vec<AnyElement> {
+        let mut panes = Vec::new();
+        let mut index = 0;
+        while index < self.tabs.len() {
+            let split = self.tabs[index].site.split;
+            let mut end = index + 1;
+            while split != 0 && end < self.tabs.len() && self.tabs[end].site.split == split {
+                end += 1;
+            }
+            let run = &self.tabs[index..end];
+            let chosen = selected.is_some_and(|(a, b)| index <= b && a < end);
+            if run.len() > 1 && !chosen && run.iter().all(|item| Some(item.id) != dragged) {
+                let ys = run.iter().map(|item| row_top(item.y.value));
+                // Drawn a little inside the rows, so two splits in a row
+                // read as two panes.
+                let top = ys.clone().fold(f32::MAX, f32::min) + 1.5;
+                let bottom = ys.fold(f32::MIN, f32::max) + ROW_HEIGHT - 1.5;
+                panes.push(
+                    div()
+                        .absolute()
+                        .left(px(INSET))
+                        .right(px(INSET))
+                        .top(px(top))
+                        .h(px(bottom - top))
+                        .rounded(px(ROW_RADIUS))
+                        .bg(white(0.045))
+                        .border_1()
+                        .border_color(white(0.05))
+                        .into_any_element(),
+                );
+            }
+            index = end;
+        }
+        panes
     }
 
     /// Under the selected tabs, from the top of the first to the bottom of
@@ -4177,6 +4232,16 @@ fn favicon(site: &Site, size: f32) -> AnyElement {
 
 fn site_icon(site: &Site, size: f32) -> AnyElement {
     let radius = px((size * 0.22).round());
+    if let Some(glyph) = site.glyph {
+        return div()
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(glyph, size).text_color(white(0.6)))
+            .into_any_element();
+    }
     if let Some(icon) = &site.icon {
         return if site.needs_backing() {
             div()
@@ -4501,6 +4566,7 @@ mod live_tests {
             audible: false,
             muted: false,
             space: String::new(),
+            split: 0,
             favicon: None,
         }
     }

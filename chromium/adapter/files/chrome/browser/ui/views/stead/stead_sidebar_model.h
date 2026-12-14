@@ -43,6 +43,8 @@ struct TabSnapshot {
   bool audible = false;
   bool muted = false;
   std::string space;  // Its space's id; empty without spaces.
+  // Its split's id, the same for both tabs of a split view; 0 outside one.
+  uint64_t split = 0;
 
   bool operator==(const TabSnapshot&) const = default;
 };
