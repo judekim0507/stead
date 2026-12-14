@@ -1,0 +1,68 @@
+--- a/chrome/browser/ui/views/frame/contents_container_outline.cc
++++ b/chrome/browser/ui/views/frame/contents_container_outline.cc
+@@ -140,7 +140,8 @@
+ 
+   // Get the mini toolbar size if it's visible.
+   gfx::SizeF mini_toolbar_size;
+-  const bool hide_mini_toolbar = is_active_ && is_highlighted_;
++  const bool hide_mini_toolbar =
++      (is_active_ && is_highlighted_) || !mini_toolbar_->GetVisible();
+   if (!hide_mini_toolbar) {
+     CHECK(mini_toolbar_.get());
+     mini_toolbar_size = gfx::SizeF(mini_toolbar_->size());
+--- a/chrome/browser/ui/views/frame/contents_container_view.cc
++++ b/chrome/browser/ui/views/frame/contents_container_view.cc
+@@ -212,8 +212,12 @@
+     }
+   } else {
+     if (split_changed) {
+-      SetBorder(views::CreateEmptyBorder(gfx::Insets(
+-          kSplitViewContentPadding + ContentsContainerOutline::kThickness)));
++      // Stead: the outline hugs the page, with no ring of padding inside.
++      const int padding = browser_view_->IsSteadSidebarCollapsed().has_value()
++                              ? 0
++                              : kSplitViewContentPadding;
++      SetBorder(views::CreateEmptyBorder(
++          gfx::Insets(padding + ContentsContainerOutline::kThickness)));
+       UpdateBorderRoundedCorners();
+     }
+ 
+@@ -221,6 +225,11 @@
+     // Mini toolbar should only be visible for the inactive contents
+     // container view or both depending on configuration.
+     mini_toolbar_->UpdateState(is_active, is_highlighted);
++    // Stead: the sidebar holds a split's pages, with their close, swap and
++    // separate, so the panes carry no toolbar of their own.
++    if (browser_view_->IsSteadSidebarCollapsed().has_value()) {
++      mini_toolbar_->SetVisible(false);
++    }
+     if (capture_contents_border_view_) {
+       capture_contents_border_view_->SetIsInSplit(true);
+     }
+--- a/chrome/browser/ui/views/frame/multi_contents_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
+@@ -507,8 +507,11 @@
+ 
+   gfx::Rect available_space = gfx::Rect(width, height);
+ 
++  // Stead: a split's panes sit on the window's own ground, as one page does.
+   const bool show_background =
+-      drop_target_view_->GetVisible() || IsInSplitView();
++      drop_target_view_->GetVisible() ||
++      (IsInSplitView() &&
++       !browser_view_->IsSteadSidebarCollapsed().has_value());
+   layouts.child_layouts.emplace_back(background_view_.get(), show_background,
+                                      available_space);
+ 
+@@ -520,7 +523,10 @@
+   available_space =
+       CalculateSeparatorLayouts(available_space, layouts.child_layouts);
+ 
+-  if (IsInSplitView()) {
++  // Stead: the panes fill the page's place, edge to edge with where one
++  // page sits, so a split shows without the page moving in.
++  if (IsInSplitView() &&
++      !browser_view_->IsSteadSidebarCollapsed().has_value()) {
+     available_space.Inset(split_view_insets_);
+   }
+   ViewSizes sizes = GetViewSizes(available_space);
