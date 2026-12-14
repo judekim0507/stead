@@ -1,0 +1,15 @@
+--- a/chrome/browser/ui/cocoa/main_menu_builder.mm
++++ b/chrome/browser/ui/cocoa/main_menu_builder.mm
+@@ -597,9 +597,9 @@
+                         .command_id(IDC_REPORT_UNSAFE_SITE));
+   }
+ #endif
+-  items.push_back(Item(IDS_HELP_MAC)
+-                      .string_format_1(product_name)
+-                      .command_id(IDC_HELP_PAGE_VIA_MENU));
++  // Stead: no "<product> Help": it opened Chrome's support site, which
++  // ungoogled-chromium's domain substitution breaks. The menu keeps the
++  // system's search of the menus.
+   NSMenuItem* item =
+       Item(IDS_HELP_MENU_MAC)
+           .submenu(items)
