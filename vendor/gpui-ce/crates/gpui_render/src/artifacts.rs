@@ -141,6 +141,7 @@ pub struct NativeShader {
     /// GLSL ES 3.00, using the same downlevel transport.
     pub gles_300: GlslShader<Gles300>,
     pub msl: &'static str,
+    pub metallib: Option<&'static [u8]>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/native_shaders.rs"));

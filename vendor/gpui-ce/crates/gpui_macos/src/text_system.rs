@@ -1,24 +1,110 @@
-use std::sync::Arc;
+use std::{
+    fs::File,
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
+    ptr,
+    sync::{Arc, OnceLock},
+};
 
 use gpui::PlatformTextSystem;
 use gpui_parley::ParleyTextSystem;
 
 use self::rasterizer::MacGlyphRasterizer;
 
+struct MmapFont {
+    ptr: *mut libc::c_void,
+    len: usize,
+}
+
+// SAFETY: The mapping is read-only (PROT_READ, MAP_PRIVATE) and remains valid until Drop.
+unsafe impl Send for MmapFont {}
+unsafe impl Sync for MmapFont {}
+
+impl AsRef<[u8]> for MmapFont {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: `ptr` is a valid read-only mapping of `len` bytes for the lifetime of `self`.
+        unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
+    }
+}
+
+impl Drop for MmapFont {
+    fn drop(&mut self) {
+        if self.len > 0 && !self.ptr.is_null() {
+            unsafe {
+                libc::munmap(self.ptr, self.len);
+            }
+        }
+    }
+}
+
+fn mmap_font(path: &Path) -> Option<Arc<dyn AsRef<[u8]> + Send + Sync>> {
+    let file = File::open(path).ok()?;
+    let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    if len == 0 {
+        return None;
+    }
+    let ptr = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return None;
+    }
+    Some(Arc::new(MmapFont { ptr, len }))
+}
+
+fn system_ui_font_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for candidate in [
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/SFNSItalic.ttf",
+        "/System/Library/Fonts/Apple Symbols.ttf",
+    ] {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+static SHARED_TEXT_SYSTEM: OnceLock<Arc<dyn PlatformTextSystem>> = OnceLock::new();
+
+pub(crate) fn prewarm_text_system() {
+    let _ = new_text_system();
+}
+
 pub(crate) fn new_text_system() -> Arc<dyn PlatformTextSystem> {
-    Arc::new(
-        ParleyTextSystem::new(MacGlyphRasterizer::new())
-            .with_automatic_optical_sizing()
-            .with_system_fallback_family(".AppleSystemUIFont")
-            .with_fallback_families([
-                ".AppleSystemUIFont",
-                "Lilex",
-                "IBM Plex Sans",
-                "Helvetica",
-                "Arial",
-            ])
-            .with_system_fonts(),
-    )
+    SHARED_TEXT_SYSTEM
+        .get_or_init(|| {
+            let ui_fonts: Vec<Arc<dyn AsRef<[u8]> + Send + Sync>> = system_ui_font_paths()
+                .iter()
+                .filter_map(|path| mmap_font(path))
+                .collect();
+            let base = ParleyTextSystem::new(MacGlyphRasterizer::new())
+                .with_automatic_optical_sizing()
+                .with_system_fallback_family(".AppleSystemUIFont")
+                .with_fallback_families([
+                    ".AppleSystemUIFont",
+                    "Lilex",
+                    "IBM Plex Sans",
+                    "Helvetica",
+                    "Arial",
+                ]);
+            let system = if ui_fonts.is_empty() {
+                base.with_system_fonts()
+            } else {
+                base.with_lazy_system_fonts(ui_fonts)
+            };
+            Arc::new(system)
+        })
+        .clone()
 }
 
 mod rasterizer {

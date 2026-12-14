@@ -38,7 +38,7 @@ use parking_lot::Mutex;
 use smallvec::SmallVec;
 use wgsl_rs::std::{vec2f, vec4f};
 
-use std::{cell::Cell, mem, ptr, sync::Arc};
+use std::{cell::Cell, mem, ptr, sync::{Arc, OnceLock}};
 
 // Use 4x MSAA, all devices support it.
 // https://developer.apple.com/documentation/metal/mtldevice/1433355-supportstexturesamplecount
@@ -229,6 +229,219 @@ impl InstanceBufferPool {
             self.buffers.push(buffer.metal_buffer)
         }
     }
+
+    pub(crate) fn purge(&mut self) {
+        self.buffers.clear();
+    }
+}
+
+struct SharedMetalState {
+    device: metal::Device,
+    is_apple_gpu: bool,
+    is_unified_memory: bool,
+    paths_rasterization_pipeline_state: metal::RenderPipelineState,
+    path_sprites_pipeline_state: metal::RenderPipelineState,
+    shadows_pipeline_state: metal::RenderPipelineState,
+    smoothed_shadows_pipeline_state: metal::RenderPipelineState,
+    quads_pipeline_state: metal::RenderPipelineState,
+    smoothed_quads_pipeline_state: metal::RenderPipelineState,
+    underlines_pipeline_state: metal::RenderPipelineState,
+    monochrome_sprites_pipeline_state: metal::RenderPipelineState,
+    polychrome_sprites_pipeline_state: metal::RenderPipelineState,
+    smoothed_polychrome_sprites_pipeline_state: metal::RenderPipelineState,
+    surfaces_pipeline_state: metal::RenderPipelineState,
+    blur_downsample_pipeline_state: metal::RenderPipelineState,
+    blur_pipeline_state: metal::RenderPipelineState,
+    blur_composite_pipeline_state: metal::RenderPipelineState,
+    smoothed_blur_composite_pipeline_state: metal::RenderPipelineState,
+    sampler: metal::SamplerState,
+    sprite_atlas: Arc<MetalAtlas>,
+}
+
+// Metal devices, render pipeline states, samplers, and MetalAtlas are thread-safe.
+unsafe impl Send for SharedMetalState {}
+unsafe impl Sync for SharedMetalState {}
+
+static SHARED_METAL: OnceLock<SharedMetalState> = OnceLock::new();
+
+impl SharedMetalState {
+    fn get() -> &'static Self {
+        SHARED_METAL.get_or_init(|| {
+            let device = MetalRenderer::create_device();
+            let is_unified_memory = device.has_unified_memory();
+            let is_apple_gpu = device.supports_family(MTLGPUFamily::Apple1);
+
+            let mut libraries: Vec<(&'static str, metal::Library)> = Vec::new();
+            let mut library_for = |shader: &'static NativeShader| -> metal::Library {
+                if let Some((_, library)) = libraries
+                    .iter()
+                    .find(|(registered, _)| *registered == shader.msl)
+                {
+                    return library.clone();
+                }
+                let library = shader
+                    .metallib
+                    .and_then(|bytes| device.new_library_with_data(bytes).ok())
+                    .unwrap_or_else(|| {
+                        device
+                            .new_library_with_source(shader.msl, &metal::CompileOptions::new())
+                            .unwrap_or_else(|error| panic!("error building metal library: {error}"))
+                    });
+                libraries.push((shader.msl, library.clone()));
+                library
+            };
+
+            let mut pipeline = |label: &str| -> (&'static NativeShader, metal::Library) {
+                let shader = native_shader(label);
+                (shader, library_for(shader))
+            };
+
+            let (path_rasterization_shader, path_rasterization_library) =
+                pipeline("path_rasterization");
+            let paths_rasterization_pipeline_state = build_path_rasterization_pipeline_state(
+                &device,
+                &path_rasterization_library,
+                path_rasterization_shader,
+                MTLPixelFormat::BGRA8Unorm,
+                PATH_SAMPLE_COUNT,
+            );
+            let (paths_shader, paths_library) = pipeline("paths");
+            let path_sprites_pipeline_state = build_path_sprite_pipeline_state(
+                &device,
+                &paths_library,
+                paths_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (shadows_shader, shadows_library) = pipeline("shadows");
+            let shadows_pipeline_state = build_pipeline_state(
+                &device,
+                &shadows_library,
+                shadows_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (smoothed_shadows_shader, smoothed_shadows_library) = pipeline("smoothed_shadows");
+            let smoothed_shadows_pipeline_state = build_pipeline_state(
+                &device,
+                &smoothed_shadows_library,
+                smoothed_shadows_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (quads_shader, quads_library) = pipeline("quads");
+            let quads_pipeline_state = build_pipeline_state(
+                &device,
+                &quads_library,
+                quads_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (smoothed_quads_shader, smoothed_quads_library) = pipeline("smoothed_quads");
+            let smoothed_quads_pipeline_state = build_pipeline_state(
+                &device,
+                &smoothed_quads_library,
+                smoothed_quads_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (underlines_shader, underlines_library) = pipeline("underlines");
+            let underlines_pipeline_state = build_pipeline_state(
+                &device,
+                &underlines_library,
+                underlines_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (monochrome_shader, monochrome_library) = pipeline("monochrome_sprites");
+            let monochrome_sprites_pipeline_state = build_pipeline_state(
+                &device,
+                &monochrome_library,
+                monochrome_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (polychrome_shader, polychrome_library) = pipeline("polychrome_sprites");
+            let polychrome_sprites_pipeline_state = build_pipeline_state(
+                &device,
+                &polychrome_library,
+                polychrome_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (smoothed_polychrome_shader, smoothed_polychrome_library) =
+                pipeline("smoothed_polychrome_sprites");
+            let smoothed_polychrome_sprites_pipeline_state = build_pipeline_state(
+                &device,
+                &smoothed_polychrome_library,
+                smoothed_polychrome_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (surfaces_shader, surfaces_library) = pipeline("surfaces");
+            let surfaces_pipeline_state = build_path_sprite_pipeline_state(
+                &device,
+                &surfaces_library,
+                surfaces_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (blur_downsample_shader, blur_downsample_library) = pipeline("blur_downsample");
+            let blur_downsample_pipeline_state = build_blur_pipeline_state(
+                &device,
+                &blur_downsample_library,
+                blur_downsample_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (blur_shader, blur_library) = pipeline("blur");
+            let blur_pipeline_state = build_blur_pipeline_state(
+                &device,
+                &blur_library,
+                blur_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (blur_composite_shader, blur_composite_library) = pipeline("blur_composite");
+            let blur_composite_pipeline_state = build_path_sprite_pipeline_state(
+                &device,
+                &blur_composite_library,
+                blur_composite_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+            let (smoothed_blur_composite_shader, smoothed_blur_composite_library) =
+                pipeline("smoothed_blur_composite");
+            let smoothed_blur_composite_pipeline_state = build_path_sprite_pipeline_state(
+                &device,
+                &smoothed_blur_composite_library,
+                smoothed_blur_composite_shader,
+                MTLPixelFormat::BGRA8Unorm,
+            );
+
+            let sampler_descriptor = SamplerDescriptor::new();
+            sampler_descriptor.set_min_filter(metal::MTLSamplerMinMagFilter::Linear);
+            sampler_descriptor.set_mag_filter(metal::MTLSamplerMinMagFilter::Linear);
+            let sampler = device.new_sampler(&sampler_descriptor);
+            let sprite_atlas = Arc::new(MetalAtlas::new(device.clone(), is_apple_gpu));
+
+            Self {
+                device,
+                is_apple_gpu,
+                is_unified_memory,
+                paths_rasterization_pipeline_state,
+                path_sprites_pipeline_state,
+                shadows_pipeline_state,
+                smoothed_shadows_pipeline_state,
+                quads_pipeline_state,
+                smoothed_quads_pipeline_state,
+                underlines_pipeline_state,
+                monochrome_sprites_pipeline_state,
+                polychrome_sprites_pipeline_state,
+                smoothed_polychrome_sprites_pipeline_state,
+                surfaces_pipeline_state,
+                blur_downsample_pipeline_state,
+                blur_pipeline_state,
+                blur_composite_pipeline_state,
+                smoothed_blur_composite_pipeline_state,
+                sampler,
+                sprite_atlas,
+            }
+        })
+    }
+}
+
+/// Initializes the shared Metal device, precompiled shader pipelines, and sprite atlas.
+/// Safe to call from any thread ahead of the first window mount.
+pub fn prewarm() {
+    let _ = SharedMetalState::get();
 }
 
 pub struct MetalRenderer {
@@ -239,7 +452,7 @@ pub struct MetalRenderer {
     presents_with_transaction: bool,
     /// For headless rendering, tracks whether output should be opaque
     opaque: bool,
-    command_queue: CommandQueue,
+    command_queue: Option<CommandQueue>,
     paths_rasterization_pipeline_state: metal::RenderPipelineState,
     path_sprites_pipeline_state: metal::RenderPipelineState,
     shadows_pipeline_state: metal::RenderPipelineState,
@@ -285,17 +498,17 @@ pub struct MetalRenderer {
 impl MetalRenderer {
     /// Creates a new MetalRenderer with a CAMetalLayer for window-based rendering.
     pub fn new(instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>, transparent: bool) -> Self {
-        let device = Self::create_device();
+        let shared = SharedMetalState::get();
 
         let layer = new_window_layer(transparent);
-        layer.set_device(&device);
+        layer.set_device(&shared.device);
         layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
-        layer.set_maximum_drawable_count(3);
+        layer.set_maximum_drawable_count(2);
         // Allow texture reading for visual tests (captures screenshots without ScreenCaptureKit)
         #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
         layer.set_framebuffer_only(false);
 
-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool)
+        Self::new_internal(shared, Some(layer), !transparent, instance_buffer_pool)
     }
 
     /// Creates a new headless MetalRenderer for offscreen rendering without a window.
@@ -304,8 +517,8 @@ impl MetalRenderer {
     /// window, or AppKit. Use `render_scene_to_image()` to render scenes.
     #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
     pub fn new_headless(instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>) -> Self {
-        let device = Self::create_device();
-        Self::new_internal(device, None, true, instance_buffer_pool)
+        let shared = SharedMetalState::get();
+        Self::new_internal(shared, None, true, instance_buffer_pool)
     }
 
     fn create_device() -> metal::Device {
@@ -331,190 +544,44 @@ impl MetalRenderer {
     }
 
     fn new_internal(
-        device: metal::Device,
+        shared: &'static SharedMetalState,
         layer: Option<metal::MetalLayer>,
         opaque: bool,
         instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     ) -> Self {
-        // Shared memory can be used only if CPU and GPU share the same memory space.
-        // https://developer.apple.com/documentation/metal/setting-resource-storage-modes
-        let is_unified_memory = device.has_unified_memory();
-        // Apple GPU families support memoryless textures, which can significantly reduce
-        // memory usage by keeping render targets in on-chip tile memory instead of
-        // allocating backing store in system memory.
-        // https://developer.apple.com/documentation/metal/mtlgpufamily
-        let is_apple_gpu = device.supports_family(MTLGPUFamily::Apple1);
-
-        // Compile the Naga-generated MSL with the device's runtime compiler, deduplicating
-        // per source so each module compiles exactly once.
-        let mut libraries: Vec<(&'static str, metal::Library)> = Vec::new();
-        let mut library_for = |source: &'static str| -> metal::Library {
-            if let Some((_, library)) = libraries
-                .iter()
-                .find(|(registered, _)| *registered == source)
-            {
-                return library.clone();
-            }
-            let library = device
-                .new_library_with_source(source, &metal::CompileOptions::new())
-                .unwrap_or_else(|error| panic!("error building metal library: {error}"));
-            libraries.push((source, library.clone()));
-            library
-        };
-
-        let mut pipeline = |label: &str| -> (&'static NativeShader, metal::Library) {
-            let shader = native_shader(label);
-            (shader, library_for(shader.msl))
-        };
-
-        let (path_rasterization_shader, path_rasterization_library) =
-            pipeline("path_rasterization");
-        let paths_rasterization_pipeline_state = build_path_rasterization_pipeline_state(
-            &device,
-            &path_rasterization_library,
-            path_rasterization_shader,
-            MTLPixelFormat::BGRA8Unorm,
-            PATH_SAMPLE_COUNT,
-        );
-        let (paths_shader, paths_library) = pipeline("paths");
-        let path_sprites_pipeline_state = build_path_sprite_pipeline_state(
-            &device,
-            &paths_library,
-            paths_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (shadows_shader, shadows_library) = pipeline("shadows");
-        let shadows_pipeline_state = build_pipeline_state(
-            &device,
-            &shadows_library,
-            shadows_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (smoothed_shadows_shader, smoothed_shadows_library) = pipeline("smoothed_shadows");
-        let smoothed_shadows_pipeline_state = build_pipeline_state(
-            &device,
-            &smoothed_shadows_library,
-            smoothed_shadows_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (quads_shader, quads_library) = pipeline("quads");
-        let quads_pipeline_state = build_pipeline_state(
-            &device,
-            &quads_library,
-            quads_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (smoothed_quads_shader, smoothed_quads_library) = pipeline("smoothed_quads");
-        let smoothed_quads_pipeline_state = build_pipeline_state(
-            &device,
-            &smoothed_quads_library,
-            smoothed_quads_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (underlines_shader, underlines_library) = pipeline("underlines");
-        let underlines_pipeline_state = build_pipeline_state(
-            &device,
-            &underlines_library,
-            underlines_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (monochrome_shader, monochrome_library) = pipeline("monochrome_sprites");
-        let monochrome_sprites_pipeline_state = build_pipeline_state(
-            &device,
-            &monochrome_library,
-            monochrome_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (polychrome_shader, polychrome_library) = pipeline("polychrome_sprites");
-        let polychrome_sprites_pipeline_state = build_pipeline_state(
-            &device,
-            &polychrome_library,
-            polychrome_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (smoothed_polychrome_shader, smoothed_polychrome_library) =
-            pipeline("smoothed_polychrome_sprites");
-        let smoothed_polychrome_sprites_pipeline_state = build_pipeline_state(
-            &device,
-            &smoothed_polychrome_library,
-            smoothed_polychrome_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (surfaces_shader, surfaces_library) = pipeline("surfaces");
-        let surfaces_pipeline_state = build_path_sprite_pipeline_state(
-            &device,
-            &surfaces_library,
-            surfaces_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (blur_downsample_shader, blur_downsample_library) = pipeline("blur_downsample");
-        let blur_downsample_pipeline_state = build_blur_pipeline_state(
-            &device,
-            &blur_downsample_library,
-            blur_downsample_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (blur_shader, blur_library) = pipeline("blur");
-        let blur_pipeline_state = build_blur_pipeline_state(
-            &device,
-            &blur_library,
-            blur_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        // Premultiplied blend (One / OneMinusSourceAlpha) — the composite outputs a premultiplied
-        // blurred sample; straight-alpha blending would darken the faded edges.
-        let (blur_composite_shader, blur_composite_library) = pipeline("blur_composite");
-        let blur_composite_pipeline_state = build_path_sprite_pipeline_state(
-            &device,
-            &blur_composite_library,
-            blur_composite_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-        let (smoothed_blur_composite_shader, smoothed_blur_composite_library) =
-            pipeline("smoothed_blur_composite");
-        let smoothed_blur_composite_pipeline_state = build_path_sprite_pipeline_state(
-            &device,
-            &smoothed_blur_composite_library,
-            smoothed_blur_composite_shader,
-            MTLPixelFormat::BGRA8Unorm,
-        );
-
-        let sampler_descriptor = SamplerDescriptor::new();
-        sampler_descriptor.set_min_filter(metal::MTLSamplerMinMagFilter::Linear);
-        sampler_descriptor.set_mag_filter(metal::MTLSamplerMinMagFilter::Linear);
-        let sampler = device.new_sampler(&sampler_descriptor);
-
-        let command_queue = device.new_command_queue();
-        let sprite_atlas = Arc::new(MetalAtlas::new(device.clone(), is_apple_gpu));
         let core_video_texture_cache =
-            CVMetalTextureCache::new(None, device.clone(), None).unwrap();
+            CVMetalTextureCache::new(None, shared.device.clone(), None).unwrap();
 
         Self {
-            device,
+            device: shared.device.clone(),
             layer,
             presents_with_transaction: false,
-            is_apple_gpu,
-            is_unified_memory,
+            is_apple_gpu: shared.is_apple_gpu,
+            is_unified_memory: shared.is_unified_memory,
             opaque,
-            command_queue,
-            paths_rasterization_pipeline_state,
-            path_sprites_pipeline_state,
-            shadows_pipeline_state,
-            smoothed_shadows_pipeline_state,
-            quads_pipeline_state,
-            smoothed_quads_pipeline_state,
-            underlines_pipeline_state,
-            monochrome_sprites_pipeline_state,
-            polychrome_sprites_pipeline_state,
-            smoothed_polychrome_sprites_pipeline_state,
-            surfaces_pipeline_state,
-            blur_downsample_pipeline_state,
-            blur_pipeline_state,
-            blur_composite_pipeline_state,
-            smoothed_blur_composite_pipeline_state,
-            sampler,
+            command_queue: None,
+            paths_rasterization_pipeline_state: shared.paths_rasterization_pipeline_state.clone(),
+            path_sprites_pipeline_state: shared.path_sprites_pipeline_state.clone(),
+            shadows_pipeline_state: shared.shadows_pipeline_state.clone(),
+            smoothed_shadows_pipeline_state: shared.smoothed_shadows_pipeline_state.clone(),
+            quads_pipeline_state: shared.quads_pipeline_state.clone(),
+            smoothed_quads_pipeline_state: shared.smoothed_quads_pipeline_state.clone(),
+            underlines_pipeline_state: shared.underlines_pipeline_state.clone(),
+            monochrome_sprites_pipeline_state: shared.monochrome_sprites_pipeline_state.clone(),
+            polychrome_sprites_pipeline_state: shared.polychrome_sprites_pipeline_state.clone(),
+            smoothed_polychrome_sprites_pipeline_state: shared
+                .smoothed_polychrome_sprites_pipeline_state
+                .clone(),
+            surfaces_pipeline_state: shared.surfaces_pipeline_state.clone(),
+            blur_downsample_pipeline_state: shared.blur_downsample_pipeline_state.clone(),
+            blur_pipeline_state: shared.blur_pipeline_state.clone(),
+            blur_composite_pipeline_state: shared.blur_composite_pipeline_state.clone(),
+            smoothed_blur_composite_pipeline_state: shared
+                .smoothed_blur_composite_pipeline_state
+                .clone(),
+            sampler: shared.sampler.clone(),
             instance_buffer_pool,
-            sprite_atlas,
+            sprite_atlas: shared.sprite_atlas.clone(),
             core_video_texture_cache,
             path_intermediate_texture: None,
             path_intermediate_msaa_texture: None,
@@ -528,6 +595,19 @@ impl MetalRenderer {
             #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
             headless_render_target: None,
         }
+    }
+
+    pub fn release_idle_resources(&mut self) {
+        self.command_queue = None;
+        self.path_intermediate_texture = None;
+        self.path_intermediate_msaa_texture = None;
+        self.scene_color_texture = None;
+        self.backdrop_snapshot_texture = None;
+        self.blur_ping_texture = None;
+        self.blur_pong_texture = None;
+        self.group_textures.clear();
+        self.intermediate_texture_size = None;
+        self.instance_buffer_pool.lock().purge();
     }
 
     pub fn layer(&self) -> Option<&metal::MetalLayerRef> {
@@ -904,7 +984,10 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
     ) -> Result<metal::CommandBuffer> {
         self.prepare_intermediate_textures(scene, viewport_size);
-        let command_queue = self.command_queue.clone();
+        let command_queue = self
+            .command_queue
+            .get_or_insert_with(|| self.device.new_command_queue())
+            .clone();
         let command_buffer = command_queue.new_command_buffer();
         let alpha = if self.opaque { 1. } else { 0. };
         let mut instance_offset = 0;

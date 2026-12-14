@@ -156,6 +156,7 @@ impl Session {
 
 struct Mount {
     window: WindowHandle<Browser>,
+    flush_frame: Option<Rc<dyn Fn()>>,
     session: Session,
     icons: HashMap<u64, Arc<gpui::RenderImage>>,
     pending: HashMap<u64, Option<Arc<gpui::RenderImage>>>,
@@ -213,8 +214,11 @@ impl Shell {
             show: false,
             ..Default::default()
         };
+        let flush_frame = Rc::new(Cell::new(None));
+        let capture_flusher = flush_frame.clone();
         let result = self.app.update(|cx| {
-            cx.open_window(options, |_, cx| {
+            cx.open_window(options, |window, cx| {
+                capture_flusher.set(window.frame_flusher());
                 cx.new(|cx| {
                     let mut browser = Browser::empty(cx);
                     browser.connect(session.clone(), cx);
@@ -237,6 +241,7 @@ impl Shell {
             id,
             Mount {
                 window,
+                flush_frame: flush_frame.take(),
                 session,
                 icons: HashMap::new(),
                 pending: HashMap::new(),
@@ -261,9 +266,20 @@ fn on_ui_thread<T: Default>(f: impl FnOnce(&mut Option<Shell>) -> T) -> T {
         return T::default();
     }
     catch_unwind(AssertUnwindSafe(|| {
-        SHELL.with(|shell| f(&mut shell.borrow_mut()))
+        SHELL
+            .try_with(|shell| f(&mut shell.borrow_mut()))
+            .unwrap_or_default()
     }))
     .unwrap_or_default()
+}
+
+/// Pre-initializes shared Metal pipelines and system UI fonts.
+/// Safe to call from any thread ahead of `stead_mount_v1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn stead_prewarm_v1() {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        MacPlatform::prewarm();
+    }));
 }
 
 /// # Safety
@@ -324,14 +340,14 @@ pub unsafe extern "C" fn stead_sync_v1(id: u64, json: *const c_char) {
     if json.is_null() {
         return;
     }
-    on_ui_thread(|shell| {
-        let Some(shell) = shell else { return };
+    let flusher = on_ui_thread(|shell| {
+        let Some(shell) = shell else { return None };
         let Some(mount) = shell.windows.get_mut(&id) else {
-            return;
+            return None;
         };
         let bytes = unsafe { CStr::from_ptr(json) }.to_bytes();
         let Ok(mut snapshot) = serde_json::from_slice::<Snapshot>(bytes) else {
-            return;
+            return None;
         };
         let updated = shell.app.update(|cx| {
             mount.window.update(cx, |browser, window, cx| {
@@ -386,8 +402,14 @@ pub unsafe extern "C" fn stead_sync_v1(id: u64, json: *const c_char) {
         if updated.is_err() {
             mount.session.0.attached.set(false);
             shell.windows.remove(&id);
+            None
+        } else {
+            mount.flush_frame.clone()
         }
     });
+    if let Some(flush) = flusher {
+        let _ = catch_unwind(AssertUnwindSafe(|| flush()));
+    }
 }
 
 #[unsafe(no_mangle)]

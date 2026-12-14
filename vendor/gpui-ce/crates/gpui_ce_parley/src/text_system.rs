@@ -32,7 +32,7 @@ use std::{
     ops::Range,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -1463,6 +1463,8 @@ pub struct ParleyTextSystem {
     paragraph_result_cache: Mutex<ParagraphResultCache>,
     system_fallback_family: Option<String>,
     fallback_families: Vec<String>,
+    #[cfg(feature = "system-fonts")]
+    lazy_system_fonts: AtomicBool,
 }
 
 impl ParleyTextSystem {
@@ -1497,6 +1499,8 @@ impl ParleyTextSystem {
             paragraph_result_cache: Mutex::default(),
             system_fallback_family: None,
             fallback_families: Vec::new(),
+            #[cfg(feature = "system-fonts")]
+            lazy_system_fonts: AtomicBool::new(false),
         }
     }
 
@@ -1504,6 +1508,7 @@ impl ParleyTextSystem {
     /// Fonts registered with `.add_fonts(...)` and their IDs are preserved across repeated calls.
     #[cfg(feature = "system-fonts")]
     pub fn with_system_fonts(mut self) -> Self {
+        self.lazy_system_fonts.store(false, Ordering::Release);
         self.parley
             .get_mut()
             .font_context
@@ -1513,6 +1518,53 @@ impl ParleyTextSystem {
         self.fonts_changed();
 
         self
+    }
+
+    /// Registers a small set of preloaded UI font blobs as the initial `SystemUi`
+    /// family and defers scanning the full OS font catalog until an unknown family,
+    /// `all_font_names()`, or a missing glyph (`.notdef`) is encountered.
+    #[cfg(feature = "system-fonts")]
+    pub fn with_lazy_system_fonts(
+        mut self,
+        ui_fonts: impl IntoIterator<Item = Arc<dyn AsRef<[u8]> + Send + Sync>>,
+    ) -> Self {
+        let collection = &mut self.parley.get_mut().font_context.collection;
+        let mut ui_families = Vec::new();
+        for data in ui_fonts {
+            let blob = Blob::new(data);
+            for (family_id, _) in collection.register_fonts(blob, None) {
+                if !ui_families.contains(&family_id) {
+                    ui_families.push(family_id);
+                }
+            }
+        }
+        if ui_families.is_empty() {
+            return self.with_system_fonts();
+        }
+        collection.set_generic_families(GenericFamily::SystemUi, ui_families.iter().copied());
+        collection.set_generic_families(GenericFamily::SansSerif, ui_families.iter().copied());
+        self.lazy_system_fonts.store(true, Ordering::Release);
+        self.fonts_changed();
+        self
+    }
+
+    #[cfg(feature = "system-fonts")]
+    fn ensure_system_fonts_loaded(&self) -> bool {
+        if !self.lazy_system_fonts.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        self.parley
+            .lock()
+            .font_context
+            .collection
+            .load_system_fonts();
+        self.fonts_changed();
+        true
+    }
+
+    #[cfg(not(feature = "system-fonts"))]
+    fn ensure_system_fonts_loaded(&self) -> bool {
+        false
     }
 
     /// Enables explicit optical sizing from each shaped run's logical font size.
@@ -1586,9 +1638,17 @@ impl ParleyTextSystem {
 
         let resolved = {
             let mut state = self.parley.lock();
-
             resolve_face(&mut state.font_context, &families, descriptor)
-                .with_context(|| format!("Fontique could not resolve '{}'", descriptor.family))?
+        };
+        let resolved = match resolved {
+            Some(face) => face,
+            None if self.ensure_system_fonts_loaded() => {
+                let mut state = self.parley.lock();
+                resolve_face(&mut state.font_context, &families, descriptor).with_context(|| {
+                    format!("Fontique could not resolve '{}'", descriptor.family)
+                })?
+            }
+            None => bail!("Fontique could not resolve '{}'", descriptor.family),
         };
 
         self.font_instances.write().intern_synthesized(
@@ -2140,6 +2200,7 @@ impl ParleyTextSystem {
         let mut width = px(0.0);
         let mut ascent = px(0.0);
         let mut descent = px(0.0);
+        let mut missing_glyph = false;
 
         for (line_index, line) in layout.lines().enumerate() {
             let fragment_start = paint_fragments.len();
@@ -2238,6 +2299,9 @@ impl ParleyTextSystem {
                     glyph_run
                         .positioned_glyphs()
                         .map(|glyph| {
+                            if glyph.id == 0 {
+                                missing_glyph = true;
+                            }
                             let id = GlyphId(glyph.id);
                             ShapedGlyph {
                                 id,
@@ -2265,6 +2329,10 @@ impl ParleyTextSystem {
                     underline_offset: Some(px(-run_metrics.underline_offset)),
                     strikethrough_offset: Some(px(-run_metrics.strikethrough_offset)),
                 });
+            }
+
+            if missing_glyph && self.ensure_system_fonts_loaded() {
+                return self.parley_paragraph_layout(params);
             }
 
             let parley_text_range = line.text_range();
@@ -2375,6 +2443,7 @@ impl PlatformTextSystem for ParleyTextSystem {
     }
 
     fn all_font_names(&self) -> Vec<String> {
+        self.ensure_system_fonts_loaded();
         let mut names = {
             let mut state = self.parley.lock();
 

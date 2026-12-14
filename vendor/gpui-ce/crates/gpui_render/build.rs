@@ -996,6 +996,9 @@ fn write_native_shaders(out_dir: &std::path::Path) {
                 )
             })
             .unwrap_or_else(|| "Dx11Shader::NativeWindowsBuildRequired".into());
+        let metallib_artifact = write_metallib(out_dir, pipeline.label, &msl_name)
+            .map(|path| format!("Some(include_bytes!(concat!(env!(\"OUT_DIR\"), {path:?})))"))
+            .unwrap_or_else(|| "None".into());
         writeln!(
             generated,
             r#"    NativeShader {{
@@ -1013,6 +1016,7 @@ fn write_native_shaders(out_dir: &std::path::Path) {
             GlslShaderStage {{ source: include_str!(concat!(env!("OUT_DIR"), {:?})) }},
         ),
         msl: include_str!(concat!(env!("OUT_DIR"), {:?})),
+        metallib: {},
     }},"#,
             pipeline.label,
             module.pipeline_path,
@@ -1024,6 +1028,7 @@ fn write_native_shaders(out_dir: &std::path::Path) {
             gles_300_vertex_path,
             gles_300_fragment_path,
             msl_path,
+            metallib_artifact,
         )
         .unwrap();
     }
@@ -1130,6 +1135,46 @@ fn write_dx11_bytecode(
         );
     }
     None
+}
+
+fn write_metallib(out_dir: &std::path::Path, label: &str, msl_name: &str) -> Option<String> {
+    if !cfg!(target_os = "macos")
+        || env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
+    {
+        return None;
+    }
+    let msl_file = out_dir.join(msl_name);
+    let air_file = out_dir.join(format!("{label}.air"));
+    let lib_name = format!("{label}.metallib");
+    let lib_file = out_dir.join(&lib_name);
+    let status = std::process::Command::new("xcrun")
+        .args([
+            "-sdk",
+            "macosx",
+            "metal",
+            "-c",
+            "-O2",
+            "-mmacosx-version-min=14.0",
+        ])
+        .arg(&msl_file)
+        .arg("-o")
+        .arg(&air_file)
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let status = std::process::Command::new("xcrun")
+        .args(["-sdk", "macosx", "metallib"])
+        .arg(&air_file)
+        .arg("-o")
+        .arg(&lib_file)
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    Some(format!("/{lib_name}"))
 }
 
 fn write_glsl(

@@ -233,6 +233,13 @@ pub(crate) struct MacPlatformState {
 }
 
 impl MacPlatform {
+    /// Pre-initializes shared Metal pipelines and the system UI font off the main thread.
+    pub fn prewarm() {
+        #[cfg(not(feature = "wgpu"))]
+        gpui_apple::metal_renderer::prewarm();
+        crate::text_system::prewarm_text_system();
+    }
+
     pub fn new(headless: bool) -> Self {
         let marker = MainThreadMarker::new().expect("Mac platform not created on main thread");
         let dispatcher = Arc::new(MacDispatcher::new());

@@ -62,7 +62,7 @@ use std::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const WINDOW_STATE_IVAR: &str = "windowState";
@@ -831,6 +831,9 @@ struct MacWindowState {
     view_hosted: bool,
     accepts_host_focus: bool,
     frame_pending: bool,
+    last_draw_at: Instant,
+    idle_purge_armed: bool,
+    drawable_size_changed: bool,
     renderer: renderer::Renderer,
     /// Forces an uncached scene after GPU recovery or a transient presentation failure.
     force_render_pending: bool,
@@ -1004,8 +1007,8 @@ impl MacWindowState {
     }
 
     fn start_display_link(&mut self) {
-        self.stop_display_link();
         if self.closed.load(Ordering::Acquire) {
+            self.stop_display_link();
             return;
         }
         unsafe {
@@ -1014,13 +1017,24 @@ impl MacWindowState {
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible)
             {
+                self.stop_display_link();
                 return;
             }
         }
         let Some(display_id) = display_id_for_screen(unsafe { self.native_window.screen() }) else {
             // AppKit can temporarily report no screen while displays are being reconfigured.
+            self.stop_display_link();
             return;
         };
+        if self
+            .frame_source
+            .as_ref()
+            .and_then(WindowFrameSource::running_display)
+            == Some(display_id)
+        {
+            return;
+        }
+        self.stop_display_link();
         let data = self.native_view.as_ptr() as *mut c_void;
         self.frame_source
             .get_or_insert_with(|| WindowFrameSource::new(data, step))
@@ -1405,6 +1419,9 @@ impl MacWindow {
                 view_hosted: container.is_some(),
                 accepts_host_focus: focus,
                 frame_pending: false,
+                last_draw_at: Instant::now(),
+                idle_purge_armed: false,
+                drawable_size_changed: false,
                 renderer,
                 force_render_pending: false,
                 request_frame_callback: None,
@@ -2292,6 +2309,38 @@ impl PlatformWindow for MacWindow {
         }))
     }
 
+    fn frame_flusher(&self) -> Option<Rc<dyn Fn()>> {
+        let state = Arc::downgrade(&self.0);
+        Some(Rc::new(move || {
+            let Some(window_state) = state.upgrade() else {
+                return;
+            };
+            let mut lock = window_state.lock();
+            if lock.closed.load(Ordering::Acquire) || !lock.frame_pending {
+                return;
+            }
+            lock.frame_pending = false;
+            if let Some(mut callback) = lock.request_frame_callback.take() {
+                let request = lock.next_frame_request();
+                drop(lock);
+                callback(request);
+                let mut lock = window_state.lock();
+                if !lock.closed.load(Ordering::Acquire) {
+                    lock.request_frame_callback = Some(callback);
+                    if lock.hosted {
+                        if lock.frame_pending {
+                            lock.start_display_link();
+                        } else {
+                            lock.stop_display_link();
+                            drop(lock);
+                            arm_idle_purge(&window_state);
+                        }
+                    }
+                }
+            }
+        }))
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.0.as_ref().lock().request_frame_callback = Some(callback);
     }
@@ -2397,6 +2446,7 @@ impl PlatformWindow for MacWindow {
         if this.closed.load(Ordering::Acquire) {
             return;
         }
+        this.last_draw_at = Instant::now();
         #[cfg(feature = "wgpu")]
         if this.renderer.draw(scene) {
             this.force_render_pending = true;
@@ -3537,7 +3587,9 @@ unsafe extern "C" fn window_did_change_occlusion_state(this: &Objc2Object, _: Se
             .contains(NSWindowOcclusionState::Visible)
         {
             lock.move_traffic_light();
-            lock.start_display_link();
+            if !lock.hosted || lock.frame_pending {
+                lock.start_display_link();
+            }
         } else {
             lock.stop_display_link();
         }
@@ -3633,6 +3685,7 @@ fn update_window_scale_factor(window_state: &Arc<Mutex<MacWindowState>>) {
         }
     }
 
+    lock.drawable_size_changed = true;
     lock.renderer.update_drawable_size(drawable_size);
 
     if let Some(mut callback) = lock.resize_callback.take() {
@@ -3647,7 +3700,9 @@ fn update_window_scale_factor(window_state: &Arc<Mutex<MacWindowState>>) {
 unsafe extern "C" fn window_did_change_screen(this: &Objc2Object, _: Sel, _: ObjcId) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
-    lock.start_display_link();
+    if !lock.hosted || lock.frame_pending {
+        lock.start_display_link();
+    }
     drop(lock);
     update_window_scale_factor(&window_state);
 }
@@ -3708,7 +3763,7 @@ unsafe extern "C" fn window_did_change_key_status(this: &Objc2Object, selector: 
         if lock.closed.load(Ordering::Acquire) {
             return;
         }
-        if lock.activated_least_once {
+        if lock.activated_least_once && !lock.view_hosted {
             if let Some(mut callback) = lock.request_frame_callback.take() {
                 lock.renderer.set_presents_with_transaction(true);
                 lock.stop_display_link();
@@ -3826,6 +3881,7 @@ unsafe extern "C" fn set_frame_size(this: &Objc2Object, _: Sel, size: NSSize) {
 
     let scale_factor = lock.scale_factor();
     let drawable_size = new_size.to_device_pixels(scale_factor);
+    lock.drawable_size_changed = true;
     lock.renderer.update_drawable_size(drawable_size);
 
     if let Some(mut callback) = lock.resize_callback.take() {
@@ -3844,8 +3900,15 @@ unsafe extern "C" fn display_layer(this: &Objc2Object, _: Sel, _: ObjcId) {
         return;
     }
     if let Some(mut callback) = lock.request_frame_callback.take() {
-        lock.renderer.set_presents_with_transaction(true);
-        lock.stop_display_link();
+        let sync_present = !lock.view_hosted || lock.drawable_size_changed;
+        lock.drawable_size_changed = false;
+        lock.frame_pending = false;
+        if sync_present {
+            lock.renderer.set_presents_with_transaction(true);
+        }
+        if !lock.hosted {
+            lock.stop_display_link();
+        }
         let request = lock.next_frame_request();
         drop(lock);
         callback(request);
@@ -3855,8 +3918,56 @@ unsafe extern "C" fn display_layer(this: &Objc2Object, _: Sel, _: ObjcId) {
             return;
         }
         lock.request_frame_callback = Some(callback);
-        lock.renderer.set_presents_with_transaction(false);
-        lock.start_display_link();
+        if sync_present {
+            lock.renderer.set_presents_with_transaction(false);
+        }
+        if !lock.hosted || lock.frame_pending {
+            lock.start_display_link();
+        } else {
+            lock.stop_display_link();
+            drop(lock);
+            arm_idle_purge(&window_state);
+        }
+    }
+}
+
+fn arm_idle_purge(window_state: &Arc<Mutex<MacWindowState>>) {
+    #[cfg(not(feature = "wgpu"))]
+    {
+        const IDLE_PURGE_DELAY: Duration = Duration::from_millis(1500);
+        let mut lock = window_state.lock();
+        if !lock.hosted || lock.idle_purge_armed || lock.closed.load(Ordering::Acquire) {
+            return;
+        }
+        lock.idle_purge_armed = true;
+        let executor = lock.foreground_executor.clone();
+        let background = lock.background_executor.clone();
+        let state = Arc::downgrade(window_state);
+        drop(lock);
+        executor
+            .spawn(async move {
+                loop {
+                    let wait = {
+                        let Some(window_state) = state.upgrade() else {
+                            return;
+                        };
+                        let mut lock = window_state.lock();
+                        if lock.closed.load(Ordering::Acquire) || lock.frame_pending {
+                            lock.idle_purge_armed = false;
+                            return;
+                        }
+                        let elapsed = lock.last_draw_at.elapsed();
+                        if elapsed >= IDLE_PURGE_DELAY {
+                            lock.renderer.release_idle_resources();
+                            lock.idle_purge_armed = false;
+                            return;
+                        }
+                        IDLE_PURGE_DELAY - elapsed
+                    };
+                    background.timer(wait).await;
+                }
+            })
+            .detach();
     }
 }
 
@@ -3878,6 +3989,8 @@ extern "C" fn step(view: *mut c_void) {
                 lock.request_frame_callback = Some(callback);
                 if lock.hosted && !lock.frame_pending {
                     lock.stop_display_link();
+                    drop(lock);
+                    arm_idle_purge(&window_state);
                 }
             }
         }

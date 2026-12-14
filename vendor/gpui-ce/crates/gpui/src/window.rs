@@ -2704,6 +2704,11 @@ impl Window {
         self.on_next_frame(move |_, cx| cx.notify(entity));
     }
 
+    /// Returns a closure that synchronously flushes a pending frame on hosted windows.
+    pub fn frame_flusher(&self) -> Option<Rc<dyn Fn()>> {
+        self.platform_window.frame_flusher()
+    }
+
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
     ///
     /// Tests have no platform frame loop, so this simulates the delivery of the
