@@ -1,0 +1,64 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -1973,7 +1973,14 @@ void BrowserView::OnBookmarkBarStateChanged(
+ void BrowserView::UpdateLoadingAnimations(bool is_visible) {
+   const bool tabs_need_loading_ui =
+       browser_->GetTabStripModel()->TabsNeedLoadingUI();
+-  const bool should_animate = is_visible && tabs_need_loading_ui;
++  bool should_animate = is_visible && tabs_need_loading_ui;
++#if BUILDFLAG(IS_MAC)
++  // Stead: the sidebar draws loading itself. The hidden tab strip's throbbers
++  // would only tick a 30 ms timer for views that are never painted.
++  if (HasSteadSidebar()) {
++    should_animate = false;
++  }
++#endif
+ 
+   if (should_animate == IsLoadingAnimationRunning()) {
+     return;
+@@ -5023,6 +5030,14 @@ int BrowserView::GetSteadSidebarWidth() const {
+   return 0;
+ }
+ 
++bool BrowserView::HasSteadSidebar() const {
++#if BUILDFLAG(IS_MAC)
++  return stead_sidebar_ && stead_sidebar_->width() > 0;
++#else
++  return false;
++#endif
++}
++
+ #if BUILDFLAG(IS_MAC)
+ bool BrowserView::ShouldShowSteadSidebar() const {
+   // Tab (content) fullscreen gives the page the whole screen.
+@@ -5630,10 +5645,17 @@ BrowserViewLayout* BrowserView::GetBrowserViewLayout() const {
+ }
+ 
+ bool BrowserView::MaybeShowBookmarkBar(WebContents* contents) {
+-  const bool show_bookmark_bar =
++  bool show_bookmark_bar =
+       contents &&
+       WindowFeatureController::From(browser_)->SupportsWindowFeature(
+           WindowFeatureController::WindowFeature::kFeatureBookmarkBar);
++#if BUILDFLAG(IS_MAC)
++  // Stead: the sidebar replaces the bookmarks bar. Never build the hidden
++  // bar, which makes, lays out and updates a button for every bookmark.
++  if (HasSteadSidebar()) {
++    show_bookmark_bar = false;
++  }
++#endif
+   if (!show_bookmark_bar && !bookmark_bar_view_) {
+     return false;
+   }
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -197,6 +197,9 @@ class BrowserView : public BrowserWindow,
+   // (macOS normal windows with --stead-shell); 0 when there is none. The
+   // layout delegate insets the browser layout by this much.
+   int GetSteadSidebarWidth() const;
++  // Stead: whether the GPUI sidebar replaces the tab strip, toolbar and
++  // bookmarks bar, including while a page is fullscreen.
++  bool HasSteadSidebar() const;
+ 
+   Profile* GetProfile() const;
+ 

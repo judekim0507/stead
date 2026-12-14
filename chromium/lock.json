@@ -4,5 +4,13 @@
   "ungoogled": "a0d83e70ad876025e7727266318c9e8d23b98a3b",
   "chromium_sha256": "14785ef091598166f20dcd3b787f0e945929db56150010febecc5c7fdf5349c6",
   "rust_sha256": "194c7ae8a8d84978d4be684f0be7fed81e5c873194eb0a0d13a3dd43e4030dce",
-  "rustc-dev_sha256": "4f3a34ece7f212fdbe185920b820a8b666bed47a9f0d6048816079938fc21c15"
+  "rustc-dev_sha256": "4f3a34ece7f212fdbe185920b820a8b666bed47a9f0d6048816079938fc21c15",
+  "chrome_pgo": {
+    "name": "chrome-mac-arm-8154-1796161650-f790ab6aa7f91f1d4833082c0c9e4fe0d2b3fa71-0667e8d99d7f45d8080df8fb28b979aa38dfac62.profdata",
+    "sha256": "a5869c3fb7016eb32d57711fffd2b8ace8e408a798d6601ae60d59f612cc855b"
+  },
+  "v8_builtins_pgo": {
+    "version": "15.9.128.52",
+    "sha256": "e06a787a3a63e396cf94a8bab56931a4a89f7a23389b13a4e84de96a078b3cfc"
+  }
 }

@@ -35,6 +35,14 @@ instead. It prints the log location. Only run one build at a time.
 python3 tools/chromium-background.py --stead --open
 ```
 
+Add `--release` (`tools/stead-build.sh --release --open`) for the build to
+measure and ship: Chrome's official build with ThinLTO, Chrome's and V8's PGO
+profiles (pinned in [lock.json](lock.json) and fetched once) and DCHECKs off.
+Without it the build is for daily work: faster to rebuild, but with DCHECKs
+on and none of those optimizations, so pages run slower than in Chrome.
+Switching between the two rebuilds everything, and the release link needs
+much more time and memory.
+
 The build reuses a single Ninja tree under `target/chromium/mac/build/src`.
 Keep it between builds. Ninja stops below 20 GiB free. The first build takes
 hours. The first command below rebuilds and exercises only the GPUI library.
@@ -59,8 +67,8 @@ open -na "$PWD/target/Stead.app" --args --no-first-run --no-default-browser-chec
 ## Development scope
 
 This is an ad-hoc signed build. It has no updater or Google Safe Browsing
-service. Use test pages and test accounts. The build disables PGO, ThinLTO
-and precompiled headers. It is unsuitable for final Chrome performance comparisons.
+service. Use test pages and test accounts. Precompiled headers are off. Only
+a `--release` build is fit for performance comparisons with Chrome.
 
 The GPUI sidebar owns the tab strip, navigation controls and address field.
 Click the address or press ⌘L to edit it. The system text editor overlays that
