@@ -32,6 +32,19 @@ let experiments: [[String: Any]] = (0..<600).map { i in
     return item
 }
 
+/// Three days of visits, newest first, for the History page.
+let sampleHistory: [[String: Any]] = {
+    let sites = [("github.com", "GitHub"), ("en.wikipedia.org", "Wikipedia"), ("www.youtube.com", "YouTube"),
+                 ("news.ycombinator.com", "Hacker News"), ("developer.apple.com", "Apple Developer"),
+                 ("www.figma.com", "Figma"), ("docs.rs", "Docs.rs"), ("www.reddit.com", "Reddit")]
+    let now = Date().timeIntervalSince1970 * 1000
+    return (0..<150).map { i in
+        let (host, name) = sites[(i * 7) % sites.count]
+        return ["url": "https://\(host)/page/\(i)", "title": "\(name): sample page \(i)",
+                "time": now - Double(i) * 29 * 60 * 1000]
+    }
+}()
+
 var state: [String: Any] = [
     "profile": ["name": "Jude"],
     "version": "159.0.7728.51",
@@ -62,6 +75,21 @@ let action: Action = { _, message in
     guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
     if let key = object["set"] as? String { state[key] = object["value"] }
     if object["command"] as? String == "make_default" { state["default_browser"] = "yes" }
+    if object["command"] as? String == "history_query", let value = object["value"] as? [String: Any] {
+        let text = (value["text"] as? String ?? "").lowercased()
+        let before = value["before"] as? Double ?? .infinity
+        let matching = sampleHistory.filter {
+            ($0["time"] as! Double) < before
+                && (text.isEmpty || ($0["title"] as! String).lowercased().contains(text)
+                    || ($0["url"] as! String).contains(text))
+        }
+        let page = Array(matching.prefix(50))
+        let reply: [String: Any] = ["event": "history", "text": value["text"] as? String ?? "",
+                                    "append": before.isFinite, "more": matching.count > 50, "entries": page]
+        let text2 = String(data: try! JSONSerialization.data(withJSONObject: reply), encoding: .utf8)!
+        DispatchQueue.main.async { text2.withCString { event($0) } }
+        return
+    }
     // Requests wait for their reply before the call returns.
     if let id = object["id"] as? Int {
         var reply: [String: Any] = ["reply": id, "ok": true]

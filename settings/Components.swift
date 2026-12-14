@@ -581,3 +581,16 @@ final class VariableBlurView: NSView {
         return context.makeImage()
     }
 }
+
+extension View {
+    /// A pill of Liquid Glass, as a toolbar's controls sit in; a material
+    /// before macOS 26.
+    @ViewBuilder func glassCapsule() -> some View {
+        if #available(macOS 26.0, *) {
+            glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+        }
+    }
+}

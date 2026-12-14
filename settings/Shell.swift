@@ -532,19 +532,13 @@ private struct HistoryButtons: View {
     @EnvironmentObject var store: Store
 
     var body: some View {
-        let arrows = HStack(spacing: 0) {
+        // One pill of glass, as a toolbar's back and forward.
+        HStack(spacing: 0) {
             arrow("chevron.left", "Back", enabled: !store.back.isEmpty, key: "[") { store.goBack() }
             arrow("chevron.right", "Forward", enabled: !store.forward.isEmpty, key: "]") { store.goForward() }
         }
         .padding(.horizontal, 3)
-        // One pill of glass, as a toolbar's back and forward.
-        if #available(macOS 26.0, *) {
-            arrows.glassEffect(.regular.interactive(), in: .capsule)
-        } else {
-            arrows
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
-        }
+        .glassCapsule()
     }
 
     private func arrow(
