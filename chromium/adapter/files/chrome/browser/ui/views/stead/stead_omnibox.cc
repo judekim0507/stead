@@ -13,6 +13,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/views/stead/stead_scheme.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_controller_config.h"
@@ -102,8 +103,10 @@ void SteadOmnibox::Start(bool focus, bool prevent_inline) {
   const bool blank = IsBlankPage(page_url_);
   // Searching a site, autocomplete takes "<keyword> <query>", as from
   // Chrome's omnibox in keyword mode.
-  const std::u16string text =
-      keyword_.empty() ? typed_ : keyword_ + u" " + typed_;
+  // stead://flags is typed for chrome://flags.
+  const std::u16string text = keyword_.empty()
+                                  ? ChromeURLFromTyped(typed_)
+                                  : keyword_ + u" " + typed_;
   AutocompleteInput input(
       text, text.size(),
       blank ? metrics::OmniboxEventProto::INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS
@@ -284,7 +287,7 @@ std::u16string SteadOmnibox::FieldText(size_t* completion) const {
     }
     return typed_;
   }
-  return match->fill_into_edit;
+  return SteadDisplayURL(match->fill_into_edit);
 }
 
 int SteadOmnibox::MatchCount() const {

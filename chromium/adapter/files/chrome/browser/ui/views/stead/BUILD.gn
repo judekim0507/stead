@@ -38,6 +38,7 @@ source_set("stead") {
   sources = [
     "stead_omnibox.cc",
     "stead_omnibox.h",
+    "stead_scheme.h",
     "stead_settings.h",
     "stead_settings.mm",
     "stead_settings_appearance.cc",

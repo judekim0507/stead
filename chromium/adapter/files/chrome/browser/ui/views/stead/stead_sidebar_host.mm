@@ -52,6 +52,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
 #include "chrome/browser/ui/views/stead/stead_omnibox.h"
+#include "chrome/browser/ui/views/stead/stead_scheme.h"
 #include "chrome/browser/ui/views/stead/stead_web_store.h"
 #include "chrome/browser/ui/views/stead/stead_shell_library.h"
 #include "components/favicon/core/favicon_service.h"
@@ -1277,7 +1278,7 @@ void SteadSidebarHost::OpenCommandBar(bool new_tab, const std::u16string& text) 
     field = terms;
   } else if (url.is_valid() && !url.IsAboutBlank() &&
              !(url.SchemeIs("chrome") && url.host() == "newtab")) {
-    field = text.empty() ? base::UTF8ToUTF16(url.spec()) : text;
+    field = text.empty() ? SteadDisplayURL(base::UTF8ToUTF16(url.spec())) : text;
   }
   if (!omnibox_) {
     omnibox_ = std::make_unique<SteadOmnibox>(
@@ -1708,6 +1709,7 @@ WindowSnapshot SteadSidebarHost::BuildSnapshot(bool* icons_changed) {
     snapshot.highlighted = omnibox_->selected();
     // Addresses without the scheme and "www.", as the field shows them.
     const auto tidy = [](std::u16string text) {
+      text = SteadDisplayURL(std::move(text));
       for (std::u16string_view prefix : {u"https://", u"http://", u"www."}) {
         if (text.starts_with(prefix)) {
           text.erase(0, prefix.size());
