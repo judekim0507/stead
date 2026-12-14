@@ -1,0 +1,53 @@
+--- a/chrome/browser/ui/toasts/toast_view.cc
++++ b/chrome/browser/ui/toasts/toast_view.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/strings/grit/components_strings.h"
+@@ -480,9 +481,16 @@
+ 
+   // Take bubble out of its original bounds to cross "line of death", unless in
+   // fullscreen mode where the top container isn't rendered.
+-  const int y = anchor_bounds.bottom() - (render_toast_over_web_contents_
++  int y = anchor_bounds.bottom() - (render_toast_over_web_contents_
+                                               ? views::BubbleBorder::kShadowBlur
+                                               : (preferred_size.height() / 2));
++  // Stead: the page's top edge is the window's, rounded; the toast keeps clear
++  // of it, as the bubbles shown there do.
++  if (const BrowserView* const view = BrowserView::GetBrowserViewForNativeWindow(
++          anchor_view->GetWidget()->GetTopLevelWidget()->GetNativeWindow());
++      view && view->IsSteadSidebarCollapsed().has_value()) {
++    y += 10;
++  }
+   return gfx::Rect(x, y, width, preferred_size.height());
+ }
+ 
+--- a/chrome/browser/ui/toasts/toast_controller.cc
++++ b/chrome/browser/ui/toasts/toast_controller.cc
+@@ -35,6 +35,7 @@
+ #include "chrome/browser/ui/toasts/toast_features.h"
+ #include "chrome/browser/ui/toasts/toast_metrics.h"
+ #include "chrome/browser/ui/toasts/toast_view.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
+ #include "chrome/browser/ui/webui_browser/webui_browser.h"
+@@ -283,6 +284,14 @@
+       fullscreen_utils::IsInContentFullscreen(browser_window_interface_);
+ #endif
+ 
++  // Stead: the page meets the window's top edge, with no toolbar above it
++  // for the toast to straddle, so it shows just inside the page.
++  if (const BrowserView* const view =
++          BrowserView::GetBrowserViewForBrowser(browser_window_interface_);
++      view && view->IsSteadSidebarCollapsed().has_value()) {
++    render_in_contents = true;
++  }
++
+   return render_in_contents;
+ }
+ 
