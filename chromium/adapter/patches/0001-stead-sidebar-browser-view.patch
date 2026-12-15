@@ -135,8 +135,8 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
 +  }
 +  stead_sidebar_->Layout(params, ShouldShowSteadSidebar());
 +  if (stead_sidebar_->width()) {
-+    multi_contents_view_->SetBackgroundRadii(
-+        gfx::RoundedCornersF(ShouldShowSteadSidebar() ? 8.f : 0.f));
++    multi_contents_view_->SetBackgroundRadii(gfx::RoundedCornersF(
++        ShouldShowSteadSidebar() ? stead_sidebar_->page_corner_radius() : 0.f));
 +  }
 +}
 +#endif  // BUILDFLAG(IS_MAC)
