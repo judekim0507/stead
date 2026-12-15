@@ -84,7 +84,7 @@ rm -rf -- "$contents/Resources/Stead"
 rm -rf -- "$contents/Resources/Extensions"
 "$root/tools/stead-extensions.sh" "$contents/Resources/Extensions"
 /usr/bin/install -m 755 "$library" "$shell"
-/usr/bin/lipo -verify_arch arm64 "$shell"
+/usr/bin/lipo "$shell" -verify_arch arm64
 exports=$(/usr/bin/nm -arch arm64 -gjU "$shell")
 for symbol in stead_mount_v1 stead_sync_v1 stead_favicon_v1 stead_unmount_v1; do
     grep -Fxq "_$symbol" <<< "$exports" || fail "missing $symbol in $library"

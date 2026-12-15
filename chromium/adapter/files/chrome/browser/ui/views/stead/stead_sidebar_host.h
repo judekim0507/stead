@@ -84,6 +84,10 @@ class SteadSidebarHost : public TabStripModelObserver,
   // goes away.
   int width() const { return active_ ? reserved_ : 0; }
 
+  // Corner radius in DIPs for the inset page card, concentric with the
+  // window's rounded corners (`inner = outer - inset`).
+  float page_corner_radius() const;
+
   void FocusAddress(const std::u16string& text);
   // The extensions menu, from the shell's button drawn at `rect`
   // ("x,y,w,h" in the container's points, top-left origin); open, closes it.

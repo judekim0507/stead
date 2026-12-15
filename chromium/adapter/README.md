@@ -38,7 +38,7 @@ For the real shell, use `tools/stead-build.sh --open`. A packaged bundle opts in
 ## What the patch does
 
 - `BrowserView::AddedToWidget()` mounts the sidebar in normal tabbed windows. Teardown precedes tab destruction.
-- The layout delegate leaves an 8-point inset around the web surface and reserves the sidebar width at the leading edge. Chromium clips the live page to 8-point corners.
+- The layout delegate leaves an 8-point inset around the web surface and reserves the sidebar width at the leading edge. Chromium clips the live page to corners concentric with the window (`outer - 8`, i.e. 12pt on macOS 26's 20pt window).
 - The 44-point GPUI navigation row shares space with the Mac traffic lights. A transient AppKit editor sits over the GPUI address field. Submission uses Chromium's omnibox classifier. Page info anchors at the sliders.
 - The stock toolbar and tab strip stay out of layout. A failed mount restores the stock window. Content fullscreen removes the sidebar and page insets.
 

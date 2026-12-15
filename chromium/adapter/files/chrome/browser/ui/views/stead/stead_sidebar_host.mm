@@ -986,8 +986,6 @@ constexpr SkColor kEmptyPageColor = SkColorSetRGB(30, 30, 30);
 NSRect Anchor(NSView* view, double x, double y) {
   return NSMakeRect(x - 1, NSHeight(view.bounds) - y - 1, 2, 2);
 }
-// The page's corner radius (BrowserView rounds it the same).
-constexpr CGFloat kPageRadius = 8;
 // How near the leading edge the pointer brings the sidebar out, and how far
 // past it the sidebar then stays.
 constexpr CGFloat kPeekEdge = 12;
@@ -1624,6 +1622,32 @@ void SteadSidebarHost::OnLibraryLoaded(const SteadShellApi* api) {
   }
 }
 
+float SteadSidebarHost::page_corner_radius() const {
+  // Concentric with the window's rounded corners (`inner = outer - inset`).
+  // On macOS 26, Chromium's BrowserWindowFrame sets the window corner radius
+  // to 20pt (13pt traffic-light inset + 7pt button radius); query the theme
+  // frame directly so it stays exact if the window radius ever changes.
+  CGFloat window_radius = 10.0;
+  if (@available(macOS 26, *)) {
+    window_radius = 20.0;
+  }
+  if (views::Widget* widget = browser_view_->GetWidget()) {
+    NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+    NSView* frame = window.contentView.superview;
+    SEL selector = NSSelectorFromString(@"_getCachedWindowCornerRadius");
+    if ([frame respondsToSelector:selector]) {
+      using Getter = CGFloat (*)(id, SEL);
+      const CGFloat radius =
+          reinterpret_cast<Getter>([frame methodForSelector:selector])(
+              frame, selector);
+      if (radius > 0) {
+        window_radius = radius;
+      }
+    }
+  }
+  return static_cast<float>(std::max<CGFloat>(0.0, window_radius - kAwayGap));
+}
+
 void SteadSidebarHost::Layout(const BrowserLayoutParams& local_params,
                               bool visible) {
   if (!native_host_) {
@@ -1698,7 +1722,7 @@ void SteadSidebarHost::Place() {
   const bool stepped = out && card > reserved_ + 0.5;
   objc_->corners.hidden = !stepped;
   if (stepped) {
-    objc_->corners.frame = cocoa(card, kPageRadius, kAwayGap);
+    objc_->corners.frame = cocoa(card, page_corner_radius(), kAwayGap);
   }
 
   // Away: the edge that brings it out, as wide as the sidebar while it is.
